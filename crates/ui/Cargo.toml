@@ -1,0 +1,22 @@
+[package]
+name = "backline-ui"
+description = "The egui user interface"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+backline-model.workspace = true
+backline-devices.workspace = true
+backline-engine.workspace = true
+backline-app.workspace = true
+egui = { workspace = true, features = ["default_fonts", "monochrome_emoji_fonts"] }
+serde_json.workspace = true
+log.workspace = true
+web-time.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+egui_kittest = { version = "0.37", features = ["wgpu", "snapshot"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -1,0 +1,20 @@
+[package]
+name = "backline"
+description = "Desktop app and command line"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+backline-model.workspace = true
+backline-devices.workspace = true
+backline-engine.workspace = true
+backline-app.workspace = true
+backline-ui.workspace = true
+egui.workspace = true
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
+rfd.workspace = true
+env_logger.workspace = true
+log.workspace = true
+
+[lints]
+workspace = true

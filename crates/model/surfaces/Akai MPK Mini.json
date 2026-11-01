@@ -1,0 +1,20 @@
+{
+  "elements": [
+    {"id": "P1", "kind": "pad", "x": 0, "y": 0},
+    {"id": "P2", "kind": "pad", "x": 1, "y": 0},
+    {"id": "P3", "kind": "pad", "x": 2, "y": 0},
+    {"id": "P4", "kind": "pad", "x": 3, "y": 0},
+    {"id": "P5", "kind": "pad", "x": 0, "y": 1},
+    {"id": "P6", "kind": "pad", "x": 1, "y": 1},
+    {"id": "P7", "kind": "pad", "x": 2, "y": 1},
+    {"id": "P8", "kind": "pad", "x": 3, "y": 1},
+    {"id": "K1", "kind": "knob", "x": 5, "y": 0},
+    {"id": "K2", "kind": "knob", "x": 6, "y": 0},
+    {"id": "K3", "kind": "knob", "x": 7, "y": 0},
+    {"id": "K4", "kind": "knob", "x": 8, "y": 0},
+    {"id": "K5", "kind": "knob", "x": 5, "y": 1},
+    {"id": "K6", "kind": "knob", "x": 6, "y": 1},
+    {"id": "K7", "kind": "knob", "x": 7, "y": 1},
+    {"id": "K8", "kind": "knob", "x": 8, "y": 1}
+  ]
+}

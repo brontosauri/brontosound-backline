@@ -1,0 +1,437 @@
+//! Model Context Protocol server: JSON-RPC 2.0 over stdio (headless) or HTTP (the running
+//! app, so an agent sees and drives what the musician sees). Tool reference: `docs/mcp.md`.
+
+use crate::{App, Page, clip_files, is_midi};
+use backline_model::{Doc, SlotKind, brand};
+use serde_json::{Value, json};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
+
+fn instructions() -> String {
+    format!(
+        "{} is a live-performance rig for musicians. A project is a folder of JSON documents (list_files): \
+presets/<name>.json are device chains (instruments: MIDI in, audio out; MIDI effects; audio effects; `layers` racks; \
+`preset` references) plus `controls` that map musician-facing knobs to device params, bound to a virtual surface element. \
+songs/<song>/song.json is the song's main timeline of blocks (preset, audio, midi, tempo, scene); \
+songs/<song>/<scene>.scene.json are reusable scenes. Time is in beats (quarter notes). \
+To edit: read_file, then write_file the whole document (validated and applied live). describe_device gives param ids and \
+ranges; set_param tweaks one param audibly; play_notes lets the musician hear a preset. get_state shows what the musician \
+sees; ui navigates the app; health lists what is not ready for the show.",
+        brand::NAME
+    )
+}
+
+fn tool(name: &str, desc: &str, props: Value, required: &[&str]) -> Value {
+    json!({"name": name, "description": desc, "inputSchema": {"type": "object", "properties": props, "required": required}})
+}
+
+pub fn tools() -> Vec<Value> {
+    let s = json!({"type": "string"});
+    vec![
+        tool(
+            "get_state",
+            "Project overview, the UI state (page and selection), transport, live presets and readiness.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "list_files",
+            "Project documents (JSON), clips (audio/MIDI) and files that fail to parse.",
+            json!({}),
+            &[],
+        ),
+        tool("read_file", "A project document's JSON, or a clip's duration.", json!({"path": s}), &["path"]),
+        tool(
+            "write_file",
+            "Create or replace a project document (path like presets/Pad.json). `content` is the JSON (object or string). Validated, applied live and saved.",
+            json!({"path": s, "content": {}}),
+            &["path", "content"],
+        ),
+        tool("delete_file", "Delete a project document.", json!({"path": s}), &["path"]),
+        tool(
+            "list_devices",
+            "Devices that can go in a chain: built-ins and scanned plugins.",
+            json!({"kind": {"type": "string", "enum": ["instrument", "midi_effect", "audio_effect"]}}),
+            &[],
+        ),
+        tool(
+            "describe_device",
+            "A device's parameters: id, name, range, default, unit, choices.",
+            json!({"id": s}),
+            &["id"],
+        ),
+        tool(
+            "set_param",
+            "Set one device parameter in a preset or player (path of its document, device = slot id). Applied live and saved.",
+            json!({"path": s, "device": s, "param": s, "value": {"type": "number"}}),
+            &["path", "device", "param", "value"],
+        ),
+        tool(
+            "play_notes",
+            "Play MIDI notes through a preset so the musician can hear it (blocks for `ms`).",
+            json!({"preset": s, "notes": {"type": "array", "items": {"type": "integer"}}, "velocity": {"type": "integer"}, "ms": {"type": "integer"}}),
+            &["preset", "notes"],
+        ),
+        tool(
+            "ui",
+            "Navigate: set any of page (home, instruments, songs, setlists, surfaces, settings, stage), preset, device, song, scene, block, setlist, surface. Returns the UI state.",
+            json!({"page": s, "preset": s, "device": s, "song": s, "scene": s, "block": {"type": "integer"}, "setlist": s, "surface": s}),
+            &[],
+        ),
+        tool(
+            "transport",
+            "play, stop, seek (to `beat`), or cue (load `song`, optional `scene`, from the top).",
+            json!({"action": {"type": "string", "enum": ["play", "stop", "seek", "cue"]}, "beat": {"type": "number"}, "song": s, "scene": s}),
+            &["action"],
+        ),
+        tool(
+            "health",
+            "The pre-show checklist for the active setlist: what works, what does not and how to fix it.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "history",
+            "Undo or redo the last edit.",
+            json!({"action": {"type": "string", "enum": ["undo", "redo"]}}),
+            &["action"],
+        ),
+        tool("scan_plugins", "Scan for installed CLAP/VST3/AU plugins (slow).", json!({}), &[]),
+    ]
+}
+
+fn lock(app: &Mutex<App>) -> MutexGuard<'_, App> {
+    app.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Handles one JSON-RPC message; `None` for notifications.
+pub fn handle(app: &Arc<Mutex<App>>, req: &Value) -> Option<Value> {
+    let id = req.get("id").cloned()?;
+    let params = req.get("params").cloned().unwrap_or(Value::Null);
+    let result = match req.get("method").and_then(Value::as_str).unwrap_or_default() {
+        "initialize" => {
+            let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
+            let version = PROTOCOLS.iter().find(|v| **v == asked).copied().unwrap_or(PROTOCOLS[0]);
+            Ok(json!({
+                "protocolVersion": version,
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": brand::ID, "version": env!("CARGO_PKG_VERSION")},
+                "instructions": instructions(),
+            }))
+        }
+        "ping" => Ok(json!({})),
+        "tools/list" => Ok(json!({"tools": tools()})),
+        "tools/call" => {
+            let name = params.get("name").and_then(Value::as_str).unwrap_or_default();
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            let (text, is_error) = match call(app, name, &args) {
+                Ok(v) => (if let Value::String(s) = v { s } else { v.to_string() }, false),
+                Err(e) => (e, true),
+            };
+            Ok(json!({"content": [{"type": "text", "text": text}], "isError": is_error}))
+        }
+        m => Err(json!({"code": -32601, "message": format!("unknown method `{m}`")})),
+    };
+    Some(match result {
+        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Err(e) => json!({"jsonrpc": "2.0", "id": id, "error": e}),
+    })
+}
+
+fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key).and_then(Value::as_str).ok_or_else(|| format!("missing `{key}`"))
+}
+
+fn owner_key(doc: &Doc) -> Option<String> {
+    Some(match doc {
+        Doc::Preset(n) => backline_engine::preset_key(n),
+        Doc::AudioPlayer(n) => backline_engine::audio_player_key(n),
+        Doc::MidiPlayer(n) => backline_engine::midi_player_key(n),
+        _ => return None,
+    })
+}
+
+/// Runs a tool. Edits are saved at once (headless servers have no autosave tick).
+pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "get_state" => Ok(state(&mut lock(app))),
+        "list_files" => {
+            let a = lock(app);
+            let docs: Vec<String> = a.project.docs().iter().map(Doc::path).collect();
+            Ok(json!({"documents": docs, "clips": clip_files(&a.project.root), "unreadable": a.broken}))
+        }
+        "read_file" => {
+            let path = arg(args, "path")?;
+            let mut a = lock(app);
+            if let Some(doc) = Doc::parse(path) {
+                if let Some(e) = a.broken.get(path) {
+                    let raw = std::fs::read_to_string(a.project.root.join(path)).unwrap_or_default();
+                    return Ok(json!({"error": e, "raw": raw}));
+                }
+                return a.project.read(&doc).map(Value::String).ok_or_else(|| format!("no `{path}`"));
+            }
+            let full = a.project.root.join(path);
+            if is_midi(path) {
+                let c = a.engine.midi_clip(&full)?;
+                Ok(json!({"midi_events": c.events.len(), "beats": c.beats}))
+            } else {
+                let c = a.engine.audio_clip(&full)?;
+                Ok(json!({"seconds": c.seconds(), "channels": c.channels.len(), "sample_rate": c.sample_rate}))
+            }
+        }
+        "write_file" => {
+            let path = arg(args, "path")?;
+            let content = match args.get("content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(v) => serde_json::to_string_pretty(v).map_err(|e| e.to_string())?,
+                None => return Err("missing `content`".into()),
+            };
+            let mut a = lock(app);
+            a.write_doc(path, &content)?;
+            a.save();
+            Ok(json!({"ok": true, "problems": problems(&mut a)}))
+        }
+        "delete_file" => {
+            let mut a = lock(app);
+            a.delete_doc(arg(args, "path")?)?;
+            a.save();
+            Ok(json!({"ok": true}))
+        }
+        "list_devices" => {
+            let kind = args.get("kind").and_then(Value::as_str);
+            let mut all = backline_devices::builtins();
+            all.extend(backline_devices::external());
+            let all: Vec<_> = all
+                .into_iter()
+                .filter(|e| {
+                    kind.is_none_or(|k| serde_json::to_value(e.kind).ok().as_ref().and_then(Value::as_str) == Some(k))
+                })
+                .collect();
+            serde_json::to_value(all).map_err(|e| e.to_string())
+        }
+        "describe_device" => {
+            let id = arg(args, "id")?;
+            let info = backline_devices::info(id).ok_or_else(|| format!("unknown device `{id}`"))?;
+            let params: Vec<Value> = info
+                .params
+                .iter()
+                .map(|p| {
+                    json!({"id": p.id, "name": p.name, "min": p.min, "max": p.max, "default": p.default,
+                        "unit": format!("{:?}", p.unit), "choices": p.choices})
+                })
+                .collect();
+            Ok(json!({"id": info.id, "name": info.name, "kind": backline_devices::kind(id), "params": params}))
+        }
+        "set_param" => {
+            let (path, device, param) = (arg(args, "path")?, arg(args, "device")?, arg(args, "param")?);
+            let value = args.get("value").and_then(Value::as_f64).ok_or("missing `value`")? as f32;
+            let owner =
+                Doc::parse(path).as_ref().and_then(owner_key).ok_or("path must be a preset or player document")?;
+            let mut a = lock(app);
+            let slot = a.slot_mut(&owner, device).ok_or_else(|| format!("no device `{device}` in {path}"))?;
+            let SlotKind::Device { plugin, params, .. } = &mut slot.kind else {
+                return Err(format!("`{device}` is not a device"));
+            };
+            let info = backline_devices::info(plugin).and_then(|i| i.params.iter().find(|p| p.id == param));
+            let info = info.ok_or_else(|| format!("`{plugin}` has no param `{param}` (see describe_device)"))?;
+            let v = info.clamp(value);
+            params.insert(param.to_string(), v);
+            a.commit("Set parameter");
+            a.save();
+            Ok(json!({"value": v, "shown": info.format(v)}))
+        }
+        "play_notes" => {
+            let key = backline_engine::preset_key(arg(args, "preset")?);
+            let notes: Vec<u8> = args
+                .get("notes")
+                .and_then(Value::as_array)
+                .map(|n| {
+                    n.iter()
+                        .filter_map(Value::as_u64)
+                        .filter_map(|n| u8::try_from(n).ok())
+                        .filter(|n| *n < 128)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let vel = args.get("velocity").and_then(Value::as_u64).map_or(100, |v| v.clamp(1, 127) as u8);
+            let ms = args.get("ms").and_then(Value::as_u64).unwrap_or(1500).min(10_000);
+            for n in &notes {
+                lock(app).engine.midi(&key, [0x90, *n, vel]);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+            for n in &notes {
+                lock(app).engine.midi(&key, [0x80, *n, 0]);
+            }
+            Ok(json!({"played": notes}))
+        }
+        "ui" => {
+            let mut a = lock(app);
+            let text = |k: &str| args.get(k).and_then(Value::as_str).map(String::from);
+            if let Some(page) = args.get("page") {
+                let page: Page = serde_json::from_value(page.clone()).map_err(|e| e.to_string())?;
+                a.ui.page = page;
+            }
+            for (k, field) in [("preset", 0), ("device", 1), ("setlist", 2), ("surface", 3)] {
+                if let Some(v) = text(k) {
+                    let slot = match field {
+                        0 => &mut a.ui.preset,
+                        1 => &mut a.ui.device,
+                        2 => &mut a.ui.setlist,
+                        _ => &mut a.ui.surface,
+                    };
+                    *slot = Some(v);
+                }
+            }
+            if let Some(song) = text("song") {
+                a.cue(Some(&song), text("scene").as_deref());
+            } else if let Some(scene) = text("scene") {
+                a.ui.scene = Some(scene).filter(|s| !s.is_empty() && s != "main");
+            }
+            if let Some(b) = args.get("block").and_then(Value::as_u64) {
+                a.ui.block = usize::try_from(b).ok();
+            }
+            a.sync();
+            serde_json::to_value(&a.ui).map_err(|e| e.to_string())
+        }
+        "transport" => {
+            let mut a = lock(app);
+            match arg(args, "action")? {
+                "play" => a.engine.play(),
+                "stop" => a.engine.stop(),
+                "seek" => a.engine.seek(args.get("beat").and_then(Value::as_f64).unwrap_or(0.0)),
+                "cue" => {
+                    let song = text_arg(args, "song");
+                    a.cue(song.as_deref(), text_arg(args, "scene").as_deref());
+                }
+                other => return Err(format!("unknown action `{other}`")),
+            }
+            Ok(json!({"ok": true}))
+        }
+        "health" => serde_json::to_value(lock(app).health()).map_err(|e| e.to_string()),
+        "history" => {
+            let mut a = lock(app);
+            match arg(args, "action")? {
+                "undo" => a.undo(),
+                "redo" => a.redo(),
+                other => return Err(format!("unknown action `{other}`")),
+            }
+            a.save();
+            Ok(json!({"ok": true}))
+        }
+        "scan_plugins" => {
+            let folders = lock(app).settings.plugin_folders.clone();
+            let found = backline_devices::scan(&folders);
+            lock(app).sync();
+            serde_json::to_value(found).map_err(|e| e.to_string())
+        }
+        other => Err(format!("unknown tool `{other}`")),
+    }
+}
+
+fn text_arg(args: &Value, key: &str) -> Option<String> {
+    args.get(key).and_then(Value::as_str).map(String::from)
+}
+
+fn problems(a: &mut App) -> Vec<String> {
+    a.health().problems().map(|c| c.what.clone()).collect()
+}
+
+/// What the musician sees, compactly.
+pub fn state(a: &mut App) -> Value {
+    let p = &a.project;
+    let songs: serde_json::Map<String, Value> =
+        p.songs.iter().map(|(n, s)| (n.clone(), json!(s.scenes.keys().collect::<Vec<_>>()))).collect();
+    let sh = a.engine.shared();
+    let beat = sh.beat();
+    let tempo =
+        a.ui.song
+            .as_ref()
+            .and_then(|s| p.songs.get(s))
+            .and_then(|s| s.tempo_map(a.ui.scene.as_deref()).ok())
+            .unwrap_or_default();
+    let (bar, beat_in_bar) = tempo.bar_beat(beat);
+    let transport = json!({"playing": sh.playing.load(std::sync::atomic::Ordering::Relaxed), "beat": beat, "bar": bar,
+        "beat_in_bar": beat_in_bar, "bpm": tempo.bpm_at(beat), "sig": tempo.sig_at(beat), "dsp_load": sh.load()});
+    let project = json!({
+        "name": p.name(), "root": p.root, "presets": p.presets.keys().collect::<Vec<_>>(),
+        "audio_players": p.audio_players.keys().collect::<Vec<_>>(), "midi_players": p.midi_players.keys().collect::<Vec<_>>(),
+        "songs": songs, "setlists": p.setlists, "surfaces": p.surface_names(), "default_setlist": p.meta.default_setlist,
+    });
+    let live: serde_json::Map<String, Value> = a.engine.live().into_iter().map(|(b, k)| (b, json!(k))).collect();
+    let ui = serde_json::to_value(&a.ui).unwrap_or_default();
+    let health = a.health();
+    json!({
+        "app": brand::NAME, "project": project, "ui": ui, "transport": transport, "live": live,
+        "ready": health.ready(), "problems": health.problems().map(|c| &c.what).collect::<Vec<_>>(),
+    })
+}
+
+/// Serves MCP over stdin/stdout until stdin closes.
+pub fn serve_stdio(app: &Arc<Mutex<App>>) {
+    use std::io::{BufRead, Write};
+    let stdin = std::io::stdin();
+    let mut out = std::io::stdout();
+    for line in stdin.lock().lines() {
+        let Ok(line) = line else { break };
+        if line.trim().is_empty() {
+            continue;
+        }
+        // Headless: no UI frame drives housekeeping, so each request does.
+        lock(app).tick();
+        let reply = match serde_json::from_str::<Value>(&line) {
+            Ok(req) => handle(app, &req),
+            Err(e) => Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}})),
+        };
+        if let Some(r) = reply {
+            let _ = writeln!(out, "{r}");
+            let _ = out.flush();
+        }
+    }
+}
+
+/// Serves MCP over HTTP (POST /mcp) on 127.0.0.1:`port` from a background thread.
+/// `changed` runs after every request (e.g. to repaint the UI).
+pub fn serve_http(app: Arc<Mutex<App>>, port: u16, changed: impl Fn() + Send + 'static) -> Result<(), String> {
+    let server = tiny_http::Server::http(("127.0.0.1", port)).map_err(|e| e.to_string())?;
+    std::thread::Builder::new()
+        .name("mcp-http".into())
+        .spawn(move || {
+            for mut req in server.incoming_requests() {
+                if *req.method() != tiny_http::Method::Post {
+                    let _ = req.respond(tiny_http::Response::empty(405));
+                    continue;
+                }
+                let mut body = String::new();
+                if std::io::Read::read_to_string(&mut std::io::Read::take(req.as_reader(), 8 << 20), &mut body).is_err()
+                {
+                    let _ = req.respond(tiny_http::Response::empty(400));
+                    continue;
+                }
+                let reply = match serde_json::from_str::<Value>(&body) {
+                    Ok(Value::Array(batch)) => {
+                        let replies: Vec<Value> = batch.iter().filter_map(|r| handle(&app, r)).collect();
+                        (!replies.is_empty()).then_some(Value::Array(replies))
+                    }
+                    Ok(r) => handle(&app, &r),
+                    Err(e) => {
+                        Some(json!({"jsonrpc": "2.0", "id": null, "error": {"code": -32700, "message": e.to_string()}}))
+                    }
+                };
+                changed();
+                let response = match reply {
+                    Some(v) => {
+                        let mut r = tiny_http::Response::from_string(v.to_string());
+                        if let Ok(h) = tiny_http::Header::from_bytes("Content-Type", "application/json") {
+                            r.add_header(h);
+                        }
+                        r
+                    }
+                    None => tiny_http::Response::from_string(String::new()).with_status_code(202),
+                };
+                let _ = req.respond(response);
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}

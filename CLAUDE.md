@@ -1,0 +1,54 @@
+# Brontosound Backline
+
+A live-performance rig for musicians: presets, songs, scenes, setlists, surfaces. Rust, egui,
+desktop (Linux first) and web. The name lives in `crates/model/src/brand.rs`; rebranding means
+editing that file.
+
+## Writing (this matters)
+
+**Be as concise as you can be.** Every extra word costs the reader time. Say the thing
+once, then stop — no restating the task back, no summarising what the diff already shows,
+no caveats nobody asked for. This applies to chat replies, commit messages, docs and this
+file.
+
+In-depth explanation goes in [docs/](docs/), not in README or chat — and short there too.
+
+Communication is short and explicit: no consultant or tech-bro slang; define the concepts you
+mention. Don't bloat docs, don't bloat code: take the simplest path. If less code does the same,
+cut the code.
+
+## Docs
+
+- [docs/concepts.md](docs/concepts.md) — what presets, controls, surfaces, buses, players, blocks and scenes are.
+- [docs/project-format.md](docs/project-format.md) — the project folder, file by file.
+- [docs/architecture.md](docs/architecture.md) — crates, threads, real-time rules, plugin hosting.
+- [docs/mcp.md](docs/mcp.md) — the MCP server for AI agents.
+- [docs/roadmap.md](docs/roadmap.md) — what is missing.
+
+## Rules
+
+- Live first: on stage the app must not crash, glitch or surprise. No `unwrap`/`expect`/`panic`
+  outside tests (workspace lints deny them); no `unsafe`. Input from files, MIDI and agents is
+  hostile: `get()` not `[i]`, clamp numbers.
+- The audio thread (`crates/engine/src/process.rs`) never blocks and does not allocate in steady
+  state. It talks to the UI only through bounded channels and atomics.
+- Everything is a file: user data lives in the project folder as JSON an LLM can read and write.
+  Machine-specific bindings (ports, channels) live in settings, never in the project.
+- The UI is thin: pages edit `app.project`, then call `app.commit(label)`. Anything the UI can
+  do, an agent can do through MCP.
+- Soundcraft (`github.com/storytold/soundcraft`, pinned in `Cargo.toml`) provides DSP effects,
+  plugin hosts, audio and MIDI file I/O. Prefer reusing it over writing our own.
+
+## Commands
+
+```sh
+cargo run --release -p backline                 # the app (last project, else the demo)
+cargo run -p backline -- mcp PROJECT            # MCP over stdio, no window
+cargo test --workspace                          # tests never touch your settings (.cargo/config.toml)
+cargo clippy --workspace --all-targets && cargo fmt --all
+cargo check -p backline-web --target wasm32-unknown-unknown
+cargo run -p backline-ui --example shot -- OUT_DIR home "instruments:Juno Pad:synth" "songs:Night Drive:VERSE:1"
+```
+
+The `shot` example renders pages offscreen to PNG: look at the result after UI changes.
+Linux needs `libasound2-dev` and `pkg-config`.

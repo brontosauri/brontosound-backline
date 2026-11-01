@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+
+[workspace.dependencies]
+backline-model = { path = "crates/model" }
+backline-devices = { path = "crates/devices" }
+backline-engine = { path = "crates/engine" }
+backline-app = { path = "crates/app" }
+backline-ui = { path = "crates/ui" }
+
+# Soundcraft (sibling app, MIT OR Apache-2.0): DSP plugins, plugin hosts, audio and MIDI files.
+soundcraft-dsp = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
+soundcraft-clap-host = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
+soundcraft-vst3-host = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
+soundcraft-au-host = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
+soundcraft-audio-io = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
+soundcraft-midi = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+log = "0.4"
+cpal = "0.18"
+midir = "0.11"
+rtrb = "0.3"
+tiny_http = "0.12"
+egui = "0.37"
+eframe = { version = "0.37", default-features = false }
+rfd = "0.17"
+env_logger = "0.11"
+# `Instant` that also works in the browser.
+web-time = "1"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+unreachable = "deny"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3
+lto = "thin"

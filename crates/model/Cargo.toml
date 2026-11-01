@@ -1,0 +1,12 @@
+[package]
+name = "backline-model"
+description = "The project document: presets, players, songs, scenes, setlists, surfaces, settings, and their files"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

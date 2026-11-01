@@ -1,0 +1,24 @@
+[package]
+name = "backline-engine"
+description = "The realtime engine: device chains, the song sequencer, audio and MIDI I/O"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+backline-model.workspace = true
+backline-devices.workspace = true
+soundcraft-audio-io.workspace = true
+soundcraft-midi.workspace = true
+serde.workspace = true
+log.workspace = true
+cpal.workspace = true
+rtrb.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+midir.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+cpal = { workspace = true, features = ["wasm-bindgen"] }
+
+[lints]
+workspace = true

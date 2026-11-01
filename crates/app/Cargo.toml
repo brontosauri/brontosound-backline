@@ -1,0 +1,22 @@
+[package]
+name = "backline-app"
+description = "The application without its UI: document, undo, autosave, health checks, demo project, MCP server"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+backline-model.workspace = true
+backline-devices.workspace = true
+backline-engine.workspace = true
+soundcraft-audio-io.workspace = true
+soundcraft-midi.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+web-time.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+tiny_http.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,60 @@
+# Concepts
+
+**Project**: a folder for one band: its presets, songs, setlists and clips.
+
+**Device**: one processor in a chain. Three kinds, as in Ableton Live:
+
+| Kind | Takes | Gives |
+|---|---|---|
+| Instrument | MIDI | audio |
+| MIDI effect | MIDI | MIDI |
+| Audio effect | audio | audio |
+
+Built-in instruments: Mono Synth (three oscillators, ladder filter), 808 Kit (synthesized drum
+machine on the General MIDI drum map), Stage Piano (additive piano), plus Soundcraft's
+Subtractive Synth, Drum Synth and Sampler. Built-in MIDI effects: Transpose, Velocity, Chord,
+Arpeggiator. Audio effects come from Soundcraft (EQ, dynamics, reverbs, delays, modulation...).
+External plugins: CLAP, VST3, Audio Units.
+
+**Preset**: a chain of devices with a volume, a mute, an output bus and controls. The first
+device decides what the preset takes: an instrument or MIDI effect makes a MIDI preset (a
+keyboard sound); an audio effect makes an audio preset (e.g. a vocal chain on a mic input).
+A chain slot can be:
+- a device;
+- a **rack**: layers that play in parallel. MIDI layers can have key ranges (a split);
+- another **preset**, inlined (no cycles).
+
+**Control**: a knob the musician cares about, e.g. "Brightness". It drives one or more device
+parameters, each with its own range and curve (linear, exponential, logarithmic, S).
+
+**Surface**: a virtual control layout (knobs, faders, buttons, pads). A preset binds its
+controls to elements of one surface. Built-ins: Generic, Akai MPK Mini, Alesis V61, Arturia
+KeyLab 61, M-Audio Oxygen 49, Novation Launchkey 49. Elements named `play`, `stop`, `prev`,
+`next` drive the transport and the setlist.
+
+**Controller**: a physical MIDI device, mapped (in settings) onto a surface by MIDI learn. Map
+each controller once per machine; every preset on that surface then works with it. The home
+keyboard and the stage keyboard can both map onto Generic.
+
+**Bus**: a name for hardware, defined per machine in settings. Output buses group interface
+outputs (`Master` = 1+2, `In-ear` = 3). MIDI input buses group ports and channels (`Keys` = the
+Alesis, channel 1). `All` means every MIDI input. Projects use names only, so they travel.
+
+**Player**: how clips play. An audio player is an audio-effect chain and an output (the default
+one has a limiter). A MIDI player is MIDI effects, an optional instrument preset, and an output:
+audio with an instrument, a MIDI output bus without.
+
+**Song**: a timeline of **blocks** on free rows (rows only let blocks overlap). Time is in beats
+(quarter notes). Blocks:
+- **Preset**: instant. Switches what one input bus plays; other inputs keep theirs.
+- **Audio clip**, **MIDI clip**: a file played through a player; can loop.
+- **Tempo**: bpm and time signature. One point is an instant change; more points move the tempo
+  along a curve. 120 bpm 4/4 by default.
+- **Scene**: plays a scene.
+
+**Scene**: a named timeline inside a song, used as a block. Edit it once; every use follows.
+Scenes nest but cannot contain themselves; the song's main scene cannot be nested. Opening a
+scene plays it alone, at the song's tempo where it is first used.
+
+**Setlist**: songs in show order. The default one opens with the project. **Stage mode** plays
+the setlist with big, simple controls.
