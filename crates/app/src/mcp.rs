@@ -1,7 +1,7 @@
 //! Model Context Protocol server: JSON-RPC 2.0 over stdio (headless) or HTTP (the running
 //! app, so an agent sees and drives what the musician sees). Tool reference: `docs/mcp.md`.
 
-use crate::{App, Page, clip_files, is_midi};
+use crate::{App, Page, Snap, clip_files, is_midi};
 use backline_model::{Doc, SlotKind, brand};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -75,14 +75,14 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "ui",
-            "Navigate: set any of page (home, instruments, songs, setlists, surfaces, settings, stage), preset, device, song, scene, block, setlist, surface. Returns the UI state.",
-            json!({"page": s, "preset": s, "device": s, "song": s, "scene": s, "block": {"type": "integer"}, "setlist": s, "surface": s}),
+            "Navigate: set any of page (home, instruments, songs, setlists, surfaces, settings, stage), preset, device, song, scene, block, setlist, surface; the stage page's snap (off, beat, bar, scene) and locked (clicks on the song map do nothing). Returns the UI state.",
+            json!({"page": s, "preset": s, "device": s, "song": s, "scene": s, "block": {"type": "integer"}, "setlist": s, "surface": s, "snap": s, "locked": {"type": "boolean"}}),
             &[],
         ),
         tool(
             "transport",
-            "play, stop, seek (to `beat`), or cue (load `song`, optional `scene`, from the top).",
-            json!({"action": {"type": "string", "enum": ["play", "stop", "seek", "cue"]}, "beat": {"type": "number"}, "song": s, "scene": s}),
+            "play, stop, seek (to `beat`, at once), jump (to `beat`; while playing it waits for the next `snap` line: off, beat, bar or scene, default the stage page's), cancel (a waiting jump), or cue (load `song`, optional `scene`, from the top).",
+            json!({"action": {"type": "string", "enum": ["play", "stop", "seek", "jump", "cancel", "cue"]}, "beat": {"type": "number"}, "snap": s, "song": s, "scene": s}),
             &["action"],
         ),
         tool(
@@ -291,6 +291,12 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
             if let Some(b) = args.get("block").and_then(Value::as_u64) {
                 a.ui.block = usize::try_from(b).ok();
             }
+            if let Some(snap) = args.get("snap") {
+                a.ui.snap = serde_json::from_value(snap.clone()).map_err(|e| e.to_string())?;
+            }
+            if let Some(locked) = args.get("locked").and_then(Value::as_bool) {
+                a.ui.locked = locked;
+            }
             a.sync();
             serde_json::to_value(&a.ui).map_err(|e| e.to_string())
         }
@@ -300,6 +306,16 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
                 "play" => a.engine.play(),
                 "stop" => a.engine.stop(),
                 "seek" => a.engine.seek(args.get("beat").and_then(Value::as_f64).unwrap_or(0.0)),
+                "jump" => {
+                    let beat = args.get("beat").and_then(Value::as_f64).ok_or("missing `beat`")?;
+                    let snap: Snap = match args.get("snap") {
+                        Some(v) => serde_json::from_value(v.clone()).map_err(|e| e.to_string())?,
+                        None => a.ui.snap,
+                    };
+                    let waits = a.jump(beat, snap);
+                    return Ok(json!({"ok": true, "waits": waits}));
+                }
+                "cancel" => a.engine.cancel_jump(),
                 "cue" => {
                     let song = text_arg(args, "song");
                     a.cue(song.as_deref(), text_arg(args, "scene").as_deref());
@@ -351,8 +367,9 @@ pub fn state(a: &mut App) -> Value {
             .and_then(|s| s.tempo_map(a.ui.scene.as_deref()).ok())
             .unwrap_or_default();
     let (bar, beat_in_bar) = tempo.bar_beat(beat);
+    let jump = sh.jump().map(|(to, at)| json!({"to": to, "at": at}));
     let transport = json!({"playing": sh.playing.load(std::sync::atomic::Ordering::Relaxed), "beat": beat, "bar": bar,
-        "beat_in_bar": beat_in_bar, "bpm": tempo.bpm_at(beat), "sig": tempo.sig_at(beat), "dsp_load": sh.load()});
+        "beat_in_bar": beat_in_bar, "bpm": tempo.bpm_at(beat), "sig": tempo.sig_at(beat), "jump": jump, "dsp_load": sh.load()});
     let project = json!({
         "name": p.name(), "root": p.root, "presets": p.presets.keys().collect::<Vec<_>>(),
         "audio_players": p.audio_players.keys().collect::<Vec<_>>(), "midi_players": p.midi_players.keys().collect::<Vec<_>>(),

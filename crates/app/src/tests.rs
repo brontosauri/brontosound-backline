@@ -53,6 +53,27 @@ fn edits_undo_save_and_reload() {
 }
 
 #[test]
+fn snap_lines() {
+    let song = demo::project(Path::new("")).songs.remove("Night Drive").unwrap();
+    let tempo = song.tempo_map(None).unwrap();
+    let scenes = song.scene_blocks();
+    assert_eq!(
+        scenes.iter().map(|s| (s.1, s.2)).collect::<Vec<_>>(),
+        [(0.0, 16.0), (16.0, 16.0), (32.0, 16.0), (48.0, 16.0)]
+    );
+    assert_eq!(Snap::Beat.floor(5.5, &tempo, &scenes), 5.0);
+    assert_eq!(Snap::Bar.floor(7.9, &tempo, &scenes), 4.0);
+    assert_eq!(Snap::Scene.floor(30.0, &tempo, &scenes), 16.0);
+    assert_eq!(Snap::Beat.next(5.0, &tempo, &scenes), 6.0);
+    assert_eq!(Snap::Bar.next(8.0, &tempo, &scenes), 12.0);
+    assert_eq!(Snap::Scene.next(17.0, &tempo, &scenes), 32.0);
+    // Past the last scene: the next bar.
+    assert_eq!(Snap::Scene.next(65.0, &tempo, &scenes), 68.0);
+    let three = demo::project(Path::new("")).songs.remove("Ballad").unwrap().tempo_map(None).unwrap();
+    assert_eq!(Snap::Bar.next(4.0, &three, &[]), 6.0);
+}
+
+#[test]
 fn mcp_tools_work() {
     let (app, dir) = demo_app("mcp");
     let app = Arc::new(Mutex::new(app));
@@ -74,6 +95,10 @@ fn mcp_tools_work() {
     assert!(read.as_str().unwrap().contains("mono_synth"));
     call("ui", json!({"page": "songs", "song": "Night Drive", "scene": "VERSE"})).unwrap();
     assert_eq!(app.lock().unwrap().ui.scene.as_deref(), Some("VERSE"));
+    call("ui", json!({"song": "Night Drive", "snap": "scene", "locked": true})).unwrap();
+    assert_eq!(app.lock().unwrap().ui.snap, Snap::Scene);
+    // Stopped: a jump moves at once.
+    assert_eq!(call("transport", json!({"action": "jump", "beat": 16})).unwrap()["waits"], json!(false));
     let d = call("describe_device", json!({"id": "kit808"})).unwrap();
     assert!(d["params"].as_array().unwrap().len() > 5);
     let init = mcp::handle(

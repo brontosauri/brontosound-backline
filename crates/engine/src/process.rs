@@ -17,6 +17,8 @@ pub(crate) const MAX_INSTANCES: usize = 1024;
 const MAX_SLOTS: usize = 64;
 /// Blocks an instance keeps processing after it went quiet (reverb tails).
 const TAIL_BLOCKS: u32 = 1000;
+/// Beats closer than this are the same point.
+const EPS: f64 = 1e-9;
 
 /// State the UI reads without locking.
 #[derive(Default)]
@@ -28,6 +30,9 @@ pub struct Shared {
     sig: AtomicU32,
     /// Processing time / block time, ×1000.
     load: AtomicU32,
+    jumping: AtomicBool,
+    jump_to: AtomicU64,
+    jump_at: AtomicU64,
 }
 
 impl Shared {
@@ -44,6 +49,12 @@ impl Shared {
     /// DSP load, 0..1 (1 = the whole block time).
     pub fn load(&self) -> f32 {
         self.load.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+    /// The jump waiting for the playhead: (to, at) in beats.
+    pub fn jump(&self) -> Option<(f64, f64)> {
+        self.jumping.load(Ordering::Relaxed).then(|| {
+            (f64::from_bits(self.jump_to.load(Ordering::Relaxed)), f64::from_bits(self.jump_at.load(Ordering::Relaxed)))
+        })
     }
 }
 
@@ -193,18 +204,39 @@ struct Slot {
 
 pub(crate) enum Msg {
     Instance(usize, Option<Box<Instance>>),
-    Param { inst: usize, device: usize, id: &'static str, value: f32 },
-    Bypass { inst: usize, device: usize, on: bool },
-    Gain { inst: usize, gain: f32 },
+    Param {
+        inst: usize,
+        device: usize,
+        id: &'static str,
+        value: f32,
+    },
+    Bypass {
+        inst: usize,
+        device: usize,
+        on: bool,
+    },
+    Gain {
+        inst: usize,
+        gain: f32,
+    },
     Controls(usize, Vec<ControlRt>),
     Song(Option<Box<SongRt>>),
     Routing(Box<Routing>),
     Play,
     Stop,
     Seek(f64),
-    Slot { bus: usize, channel: Option<u8>, inst: Option<usize> },
+    /// Seek to `.0` when the playhead reaches `.1`; `None` cancels.
+    Jump(Option<(f64, f64)>),
+    Slot {
+        bus: usize,
+        channel: Option<u8>,
+        inst: Option<usize>,
+    },
     Audition(Option<usize>),
-    Midi { inst: usize, msg: [u8; 3] },
+    Midi {
+        inst: usize,
+        msg: [u8; 3],
+    },
     Panic,
 }
 
@@ -235,6 +267,7 @@ pub(crate) struct Process {
     audition: Option<usize>,
     playing: bool,
     beat: f64,
+    jump: Option<(f64, f64)>,
     mix: Vec<Vec<f32>>,
     input: Vec<Vec<f32>>,
     input_rx: Option<rtrb::Consumer<f32>>,
@@ -255,6 +288,7 @@ impl Process {
             audition: None,
             playing: false,
             beat: 0.0,
+            jump: None,
             mix: Vec::new(),
             input: Vec::new(),
             input_rx: None,
@@ -328,11 +362,12 @@ impl Process {
                     self.trash(Garbage::Routing(old));
                 }
                 Msg::Play => self.playing = true,
-                Msg::Stop => {
-                    self.playing = false;
-                    self.stop_players();
+                Msg::Stop => self.stop(),
+                Msg::Seek(beat) => {
+                    self.jump = None;
+                    self.seek(beat);
                 }
-                Msg::Seek(beat) => self.seek(beat),
+                Msg::Jump(j) => self.jump = j,
                 Msg::Slot { bus, channel, inst } => self.set_slot(bus, channel, inst),
                 Msg::Audition(i) => self.audition = i,
                 Msg::Midi { inst, msg } => {
@@ -387,6 +422,15 @@ impl Process {
         self.song = Some(song);
     }
 
+    /// Stops; a waiting jump happens now, so the playhead waits where it was going.
+    fn stop(&mut self) {
+        self.playing = false;
+        self.stop_players();
+        if let Some((to, _)) = self.jump.take() {
+            self.seek(to);
+        }
+    }
+
     fn stop_players(&mut self) {
         let Some(song) = &self.song else { return };
         for it in &song.items {
@@ -409,10 +453,7 @@ impl Process {
             if pressed {
                 match action {
                     Action::Play => self.playing = true,
-                    Action::Stop => {
-                        self.playing = false;
-                        self.stop_players();
-                    }
+                    Action::Stop => self.stop(),
                     Action::Prev | Action::Next => self.event(Event::Action(action)),
                 }
             }
@@ -544,7 +585,8 @@ impl Process {
                 }
             }
         }
-        if song.len > 0.0 && b0 < song.len && b1 >= song.len {
+        let jumps = self.jump.is_some_and(|(_, at)| at <= b1 + EPS);
+        if song.len > 0.0 && b0 < song.len && b1 >= song.len && !jumps {
             self.playing = false;
             self.event(Event::Ended);
         }
@@ -651,12 +693,32 @@ impl Process {
         }
         if self.playing {
             self.beat = b1;
+            if let Some((to, at)) = self.jump.filter(|j| b1 >= j.1 - EPS) {
+                self.jump = None;
+                self.seek(to + (b1 - at.max(b0)).max(0.0));
+            }
         }
         let sh = &self.ports.shared;
         sh.playing.store(self.playing, Ordering::Relaxed);
         sh.beat.store(self.beat.to_bits(), Ordering::Relaxed);
         sh.bpm.store(t.tempo.to_bits(), Ordering::Relaxed);
         sh.sig.store(t.numerator << 8 | t.denominator, Ordering::Relaxed);
+        sh.jumping.store(self.jump.is_some(), Ordering::Relaxed);
+        if let Some((to, at)) = self.jump {
+            sh.jump_to.store(to.to_bits(), Ordering::Relaxed);
+            sh.jump_at.store(at.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Frames until a waiting jump is due, so that a block ends exactly there.
+    fn frames_to_jump(&self) -> usize {
+        match self.jump {
+            Some((_, at)) if self.playing && at > self.beat => {
+                let per_frame = self.transport().tempo / 60.0 / self.sr;
+                ((at - self.beat) / per_frame).ceil().clamp(1.0, MAX_BLOCK as f64) as usize
+            }
+            _ => MAX_BLOCK,
+        }
     }
 
     fn read_input(&mut self, frames: usize) {
@@ -682,9 +744,12 @@ impl Process {
         let start = std::time::Instant::now();
         let channels = channels.max(1);
         let total = out.len() / channels;
-        for chunk in out.chunks_mut(MAX_BLOCK * channels) {
-            let frames = chunk.len() / channels;
+        let mut done = 0;
+        while done < total {
+            let frames = self.frames_to_jump().min(total - done);
             self.block(frames);
+            let Some(chunk) = out.get_mut(done * channels..(done + frames) * channels) else { break };
+            done += frames;
             for (f, frame) in chunk.chunks_mut(channels).enumerate() {
                 for (c, s) in frame.iter_mut().enumerate() {
                     *s = self.mix.get(c).and_then(|ch| ch.get(f)).copied().unwrap_or(0.0).clamp(-1.0, 1.0);

@@ -186,8 +186,19 @@ impl Engine {
         self.send(Msg::Stop);
     }
 
+    /// Moves the playhead now; cancels a waiting jump.
     pub fn seek(&self, beat: f64) {
         self.send(Msg::Seek(beat));
+    }
+
+    /// Moves the playhead to `to` when playback reaches `at`, to the sample. Stopping first
+    /// moves it at once. Replaces a waiting jump.
+    pub fn jump(&self, to: f64, at: f64) {
+        self.send(Msg::Jump(Some((to.max(0.0), at))));
+    }
+
+    pub fn cancel_jump(&self) {
+        self.send(Msg::Jump(None));
     }
 
     /// Releases every note everywhere.

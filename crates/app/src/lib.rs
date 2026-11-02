@@ -12,7 +12,7 @@ pub mod mcp;
 pub use health::{Check, Health};
 
 use backline_engine::{Action, Engine, Event};
-use backline_model::{Doc, Project, Settings, brand};
+use backline_model::{Doc, Project, Settings, TempoMap, bar_len, brand};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -38,6 +38,68 @@ pub struct UiState {
     pub setlist: Option<String>,
     /// Selected surface (Surfaces page).
     pub surface: Option<String>,
+    /// Live page: where a click on the song map lands and when the jump happens.
+    pub snap: Snap,
+    /// Live page: the song map ignores clicks.
+    pub locked: bool,
+}
+
+/// The grid a jump snaps to. While playing, a jump waits for the next line of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Snap {
+    /// Anywhere, at once.
+    Off,
+    Beat,
+    #[default]
+    Bar,
+    Scene,
+}
+
+impl Snap {
+    pub const ALL: [Snap; 4] = [Snap::Off, Snap::Beat, Snap::Bar, Snap::Scene];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Snap::Off => "Off",
+            Snap::Beat => "Beat",
+            Snap::Bar => "Bar",
+            Snap::Scene => "Scene",
+        }
+    }
+
+    /// The line at or before `beat`: where a click lands. `scenes` as
+    /// [`backline_model::Song::scene_blocks`].
+    pub fn floor(self, beat: f64, tempo: &TempoMap, scenes: &[(String, f64, f64)]) -> f64 {
+        let b = beat + 1e-9;
+        let unit = 4.0 / f64::from(tempo.sig_at(b)[1]);
+        let into = tempo.bar_beat(b).1 - 1.0;
+        match self {
+            Snap::Off => beat,
+            Snap::Beat => b - into.fract() * unit,
+            Snap::Bar => b - into * unit,
+            Snap::Scene => {
+                scenes.iter().rev().find(|s| s.1 <= b).map_or_else(|| Snap::Bar.floor(beat, tempo, &[]), |s| s.1)
+            }
+        }
+    }
+
+    /// The first line after `beat`: when a jump happens.
+    pub fn next(self, beat: f64, tempo: &TempoMap, scenes: &[(String, f64, f64)]) -> f64 {
+        match self {
+            Snap::Off => beat,
+            Snap::Beat => self.floor(beat, tempo, scenes) + 4.0 / f64::from(tempo.sig_at(beat)[1]),
+            Snap::Bar => self.floor(beat, tempo, scenes) + bar_len(tempo.sig_at(beat)),
+            Snap::Scene => {
+                let edge = scenes
+                    .iter()
+                    .flat_map(|s| [s.1, s.1 + s.2])
+                    .filter(|e| *e > beat + 1e-9)
+                    .fold(f64::INFINITY, f64::min);
+                if edge.is_finite() { edge } else { Snap::Bar.next(beat, tempo, scenes) }
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -239,12 +301,32 @@ impl App {
 
     /// Plays `song` from the top (`scene` alone when given).
     pub fn cue(&mut self, song: Option<&str>, scene: Option<&str>) {
+        self.engine.cancel_jump();
         self.engine.stop();
         self.ui.song = song.map(String::from);
         self.ui.scene = scene.map(String::from);
         self.ui.block = None;
         self.sync();
         self.engine.seek(0.0);
+    }
+
+    /// Moves the playhead to `beat`. While playing, the move waits for the next `snap` line so
+    /// the music stays in time; then it returns `true`.
+    pub fn jump(&mut self, beat: f64, snap: Snap) -> bool {
+        let scene = self.ui.scene.as_deref();
+        let Some(song) = self.ui.song.as_ref().and_then(|s| self.project.songs.get(s)) else { return false };
+        let len = song.len(scene);
+        let to = if beat.is_finite() { beat.clamp(0.0, len) } else { 0.0 };
+        let sh = self.engine.shared();
+        if snap == Snap::Off || !sh.playing.load(std::sync::atomic::Ordering::Relaxed) {
+            self.engine.seek(to);
+            return false;
+        }
+        let tempo = song.tempo_map(scene).unwrap_or_default();
+        let scenes = if scene.is_none() { song.scene_blocks() } else { Vec::new() };
+        let at = snap.next(sh.beat(), &tempo, &scenes).min(len);
+        self.engine.jump(to, at);
+        true
     }
 
     /// Songs of the active setlist.

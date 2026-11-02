@@ -36,6 +36,7 @@ pub enum Icon {
     Tempo,
     Folder,
     Lock,
+    Unlock,
     Speaker,
     Mute,
     Headphones,
@@ -238,6 +239,10 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         I::Lock => {
             pen.rect(5.0, 11.0, 14.0, 9.0, 2.0);
             pen.arc(&[(8.0, 11.0)], (12.0, 8.0), 4.0, PI, 2.0 * PI, &[(16.0, 11.0)]);
+        }
+        I::Unlock => {
+            pen.rect(5.0, 11.0, 14.0, 9.0, 2.0);
+            pen.arc(&[(8.0, 11.0)], (12.0, 8.0), 4.0, PI, 1.8 * PI, &[]);
         }
         I::Speaker | I::Mute => {
             pen.closed(&[(4.0, 9.5), (7.5, 9.5), (12.0, 6.0), (12.0, 18.0), (7.5, 14.5), (4.0, 14.5)]);

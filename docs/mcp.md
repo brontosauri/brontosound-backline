@@ -25,8 +25,8 @@ The HTTP endpoint listens on 127.0.0.1 only; the port and on/off switch are in S
 | `describe_device` | Parameter ids, ranges, defaults, units, choices. |
 | `set_param` | One parameter of one device, live. |
 | `play_notes` | Play notes through a preset so the musician hears it. |
-| `ui` | Navigate: page, preset, device, song, scene, block, setlist, surface. |
-| `transport` | play, stop, seek, cue a song or scene. |
+| `ui` | Navigate: page, preset, device, song, scene, block, setlist, surface; stage snap and lock. |
+| `transport` | play, stop, seek, jump at the next beat/bar/scene, cancel it, cue a song or scene. |
 | `health` | The pre-show checklist with fixes. |
 | `history` | Undo or redo. |
 | `scan_plugins` | Scan for installed plugins. |

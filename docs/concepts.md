@@ -58,4 +58,6 @@ Scenes nest but cannot contain themselves; the song's main scene cannot be neste
 scene plays it alone, at the song's tempo where it is first used.
 
 **Setlist**: songs in show order. The default one opens with the project. **Stage mode** plays
-the setlist with big, simple controls.
+the setlist with big, simple controls. Clicking its song map moves the playhead there; while
+playing, the move waits for the next beat, bar or scene (*snap*) so the band stays in time. Lock
+makes the song map ignore clicks.

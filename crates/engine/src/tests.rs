@@ -11,6 +11,7 @@ struct Harness {
     events: Receiver<Event>,
     midi_in: SyncSender<(usize, [u8; 3])>,
     midi_out: Receiver<(usize, [u8; 3])>,
+    shared: Arc<Shared>,
     _garbage: Receiver<Garbage>,
 }
 
@@ -20,10 +21,11 @@ fn harness() -> Harness {
     let (g_tx, garbage) = sync_channel(QUEUE);
     let (midi_tx, midi_in) = sync_channel(QUEUE);
     let (out_tx, midi_out) = sync_channel(QUEUE);
-    let ports = Ports { msgs, events: ev_tx, garbage: g_tx, midi_in, midi_out: out_tx, shared: Arc::default() };
+    let shared = Arc::new(Shared::default());
+    let ports = Ports { msgs, events: ev_tx, garbage: g_tx, midi_in, midi_out: out_tx, shared: Arc::clone(&shared) };
     let mut p = Process::new(ports);
     p.configure(48_000.0, 2, None);
-    Harness { p, tx, events, midi_in: midi_tx, midi_out, _garbage: garbage }
+    Harness { p, tx, events, midi_in: midi_tx, midi_out, shared, _garbage: garbage }
 }
 
 fn piano() -> Box<Instance> {
@@ -101,6 +103,32 @@ fn preset_blocks_switch_inputs_on_time() {
         render(&mut h, 512);
     }
     assert!(h.events.try_iter().any(|e| e == Event::Ended));
+}
+
+#[test]
+fn waiting_jumps_land_on_the_beat() {
+    let mut h = harness();
+    h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
+    h.tx.send(Msg::Instance(1, Some(piano()))).unwrap();
+    let preset = |at: f64, inst| Item { at, len: 0.0, kind: ItemKind::Preset { bus: 0, channel: None, inst } };
+    let song = SongRt { tempo: TempoMap::default(), items: vec![preset(0.0, 0), preset(16.0, 1)], len: 32.0 };
+    h.tx.send(Msg::Song(Some(Box::new(song)))).unwrap();
+    h.tx.send(Msg::Play).unwrap();
+    h.tx.send(Msg::Jump(Some((16.0, 4.0)))).unwrap();
+    render(&mut h, 480);
+    assert_eq!(h.shared.jump(), Some((16.0, 4.0)));
+    // Beat 4 is 96000 frames in; 4800 frames later the playhead is 0.2 beats past 16.
+    for _ in 1..210 {
+        render(&mut h, 480);
+    }
+    assert!((h.shared.beat() - 16.2).abs() < 1e-9, "{}", h.shared.beat());
+    assert_eq!(h.shared.jump(), None);
+    assert!(h.events.try_iter().any(|e| e == Event::Slot { bus: 0, inst: Some(1) }));
+    // Stopping makes a waiting jump at once.
+    h.tx.send(Msg::Jump(Some((4.0, 20.0)))).unwrap();
+    h.tx.send(Msg::Stop).unwrap();
+    render(&mut h, 64);
+    assert_eq!(h.shared.beat(), 4.0);
 }
 
 #[test]

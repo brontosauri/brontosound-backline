@@ -36,6 +36,8 @@ cut the code.
   Machine-specific bindings (ports, channels) live in settings, never in the project.
 - The UI is thin: pages edit `app.project`, then call `app.commit(label)`. Anything the UI can
   do, an agent can do through MCP.
+- The UI explains nothing: no captions, hints or how-to text. If it needs explaining, the design
+  failed; fix the design.
 - Soundcraft (`github.com/storytold/soundcraft`, pinned in `Cargo.toml`) provides DSP effects,
   plugin hosts, audio and MIDI file I/O. Prefer reusing it over writing our own.
 

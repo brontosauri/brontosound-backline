@@ -189,6 +189,21 @@ impl Song {
         }
     }
 
+    /// The main scene's scene blocks in time order: (scene, start, length).
+    pub fn scene_blocks(&self) -> Vec<(String, f64, f64)> {
+        let mut out: Vec<(String, f64, f64)> = self
+            .main
+            .blocks
+            .iter()
+            .filter_map(|b| match &b.kind {
+                BlockKind::Scene(s) => Some((s.clone(), b.at, self.block_len(b))),
+                _ => None,
+            })
+            .collect();
+        out.sort_by(|a, b| a.1.total_cmp(&b.1));
+        out
+    }
+
     /// Length of a timeline in beats.
     pub fn len(&self, scene: Option<&str>) -> f64 {
         self.timeline(scene).map_or(0.0, |t| self.timeline_len(t, 0))
