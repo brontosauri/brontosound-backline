@@ -1,8 +1,10 @@
 //! The user interface. Thin: pages read `App` state and edit `app.project` + `app.commit`.
 
+mod blocks;
 mod browser;
 mod chain;
 mod home;
+mod icons;
 mod instruments;
 mod setlists;
 mod settings;
@@ -16,8 +18,9 @@ pub use theme::install;
 
 use backline_app::{App, Page};
 use backline_engine::Event;
-use backline_model::brand;
-use egui::{Key, RichText, Ui};
+use backline_model::{BlockKind, brand};
+use egui::{Align, Align2, Frame, Key, Layout, Margin, Rect, Sense, Ui, Vec2, pos2, vec2};
+use icons::Icon;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -35,7 +38,7 @@ pub struct Services {
     pub demo_dir: Option<PathBuf>,
 }
 
-/// Something dragged from the browser.
+/// Something dragged.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Drag {
     Device(String),
@@ -43,6 +46,11 @@ pub(crate) enum Drag {
     /// Project-relative clip path, or an absolute path outside the project.
     Clip(String),
     Scene(String),
+    Song(String),
+    /// A control of the patch being edited, onto a surface element.
+    Control(usize),
+    /// A song of the setlist, to another place in it.
+    Row(usize),
 }
 
 /// UI-only state (never saved, not part of what agents see).
@@ -56,10 +64,11 @@ pub(crate) struct View {
     pub(crate) controls: HashMap<(usize, usize), f32>,
     /// Waiting for MIDI to map: (controller index, element id).
     pub(crate) learn: Option<(usize, String)>,
+    /// Control waiting for a click on a surface element.
     pub(crate) control: Option<usize>,
     /// Timeline pixels per beat.
     pub(crate) zoom: f32,
-    /// Timeline grid in beats.
+    /// Timeline grid in beats; negative: a bar.
     pub(crate) snap: f64,
     pub(crate) search: String,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
@@ -67,7 +76,20 @@ pub(crate) struct View {
     pub(crate) drag: Option<songs::BlockDrag>,
     pub(crate) element: Option<usize>,
     pub(crate) peaks: HashMap<String, Vec<(f32, f32)>>,
-    pub(crate) new_name: String,
+    /// The browser shows devices (else files).
+    pub(crate) devices: bool,
+    pub(crate) filter: browser::Filter,
+    /// Selected point of the tempo block being edited.
+    pub(crate) point: Option<usize>,
+    /// Controller whose mapping is open in Settings.
+    pub(crate) mapping: Option<usize>,
+    pub(crate) tab: settings::Tab,
+    /// The setlist open on the Setlists page (the one for going live is `app.ui.setlist`).
+    pub(crate) setlist: Option<String>,
+    /// When stage mode started.
+    pub(crate) since: Option<Instant>,
+    /// The page drawn last frame.
+    page: Option<Page>,
 }
 
 impl Default for View {
@@ -80,14 +102,21 @@ impl Default for View {
             controls: HashMap::new(),
             learn: None,
             control: None,
-            zoom: 28.0,
+            zoom: 12.0,
             snap: 1.0,
             search: String::new(),
             scanning: None,
             drag: None,
             element: None,
             peaks: HashMap::new(),
-            new_name: String::new(),
+            devices: false,
+            filter: browser::Filter::All,
+            point: None,
+            mapping: None,
+            tab: settings::Tab::Audio,
+            setlist: None,
+            since: None,
+            page: None,
         }
     }
 }
@@ -115,32 +144,53 @@ impl Shell {
         absorb(&mut app, &mut self.view, &events);
         ui.ctx().request_repaint_after(Duration::from_millis(40));
         shortcuts(ui, &mut app);
-        if app.ui.page == Page::Stage {
-            stage::show(ui, &mut app);
+        let page = app.ui.page;
+        if self.view.page != Some(page) {
+            self.view.page = Some(page);
+            self.view.devices = page == Page::Instruments;
+            self.view.filter = if page == Page::Setlists { browser::Filter::Songs } else { browser::Filter::All };
+            self.view.since = (page == Page::Stage).then(Instant::now);
+        }
+        if page == Page::Stage {
+            stage::show(ui, &mut app, &self.view);
             return;
         }
-        top_bar(ui, &mut app, &self.services);
-        egui::Panel::left("sidebar").exact_size(170.0).show(ui, |ui| sidebar(ui, &mut app));
+        top_bar(ui, &mut app);
+        egui::Panel::left("sidebar")
+            .exact_size(208.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 12, right: 12, top: 16, bottom: 12 }))
+            .show(ui, |ui| sidebar(ui, &mut app, &self.services));
         if let Some(msg) = app.message.clone() {
-            egui::Panel::bottom("message").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(&msg).color(theme::BAD));
-                    if ui.small_button("✖").clicked() {
-                        app.message = None;
-                    }
+            egui::Panel::bottom("message")
+                .frame(Frame::new().fill(theme::PROBLEM_FILL).inner_margin(Margin::symmetric(16, 8)))
+                .show_separator_line(false)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        widgets::tile(ui, Icon::Alert, theme::PROBLEM_FILL, theme::PROBLEM_TEXT, 22.0);
+                        ui.label(theme::t(&msg, 14.0, 500.0).color(theme::PROBLEM_LIGHT));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if widgets::icon_button(ui, Icon::Close, "Dismiss").clicked() {
+                                app.message = None;
+                            }
+                        });
+                    });
                 });
-            });
         }
         let v = &mut self.view;
-        egui::CentralPanel::default().show(ui, |ui| match app.ui.page {
-            Page::Home => home::show(ui, &mut app),
-            Page::Instruments => instruments::show(ui, &mut app, v),
-            Page::Songs => songs::show(ui, &mut app, v),
-            Page::Setlists => setlists::show(ui, &mut app, v),
-            Page::Surfaces => surfaces::show(ui, &mut app, v),
-            Page::Settings => settings::show(ui, &mut app, v, &self.services),
-            Page::Stage => {}
-        });
+        let s = &self.services;
+        egui::CentralPanel::default()
+            .frame(Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 4, right: 16, top: 16, bottom: 16 }))
+            .show(ui, |ui| match page {
+                Page::Home => home::show(ui, &mut app),
+                Page::Instruments => instruments::show(ui, &mut app, v, s),
+                Page::Songs => songs::show(ui, &mut app, v, s),
+                Page::Setlists => setlists::show(ui, &mut app, v, s),
+                Page::Surfaces => surfaces::show(ui, &mut app, v),
+                Page::Settings => settings::show(ui, &mut app, v, s),
+                Page::Stage => {}
+            });
     }
 }
 
@@ -198,169 +248,303 @@ fn shortcuts(ui: &mut Ui, app: &mut App) {
     }
 }
 
+pub(crate) fn playing(app: &App) -> bool {
+    app.engine.shared().playing.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub(crate) fn toggle_play(app: &mut App) {
-    if app.engine.shared().playing.load(std::sync::atomic::Ordering::Relaxed) {
+    if playing(app) {
         app.engine.stop();
     } else {
         app.engine.play();
     }
 }
 
-fn top_bar(ui: &mut Ui, app: &mut App, services: &Services) {
-    egui::Panel::top("top").exact_size(34.0).show(ui, |ui| {
-        ui.horizontal_centered(|ui| {
-            ui.menu_button("File", |ui| file_menu(ui, app, services));
-            ui.menu_button("Edit", |ui| {
-                if ui.add_enabled(app.can_undo(), egui::Button::new("Undo")).clicked() {
-                    app.undo();
-                }
-                if ui.add_enabled(app.can_redo(), egui::Button::new("Redo")).clicked() {
-                    app.redo();
-                }
-            });
-            ui.separator();
-            transport(ui, app);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let live = egui::Button::new(RichText::new("GO LIVE").strong().color(theme::BG)).fill(theme::ACCENT);
-                if ui.add(live).on_hover_text("Stage mode: big, simple, hands-off").clicked() {
-                    app.set_page(Page::Stage);
-                }
-                let ready = app.health().ready();
-                let label = if ready { "Ready" } else { "Not ready" };
-                if ui.add(egui::Button::new(RichText::new(label).color(theme::status(ready))).frame(false)).clicked() {
-                    app.set_page(Page::Home);
-                }
-                if app.is_dirty() {
-                    widgets::hint(ui, "saving…");
-                }
+/// What keeps a song from playing as written, if anything.
+pub(crate) fn song_problem(app: &App, name: &str) -> Option<&'static str> {
+    let Some(song) = app.project.songs.get(name) else { return Some("Missing song") };
+    let Ok(flat) = backline_model::flatten(song, None) else { return Some("Scenes loop") };
+    let missing = |file: &str| !app.clips.iter().any(|c| c == file);
+    flat.iter()
+        .any(|f| match &f.kind {
+            BlockKind::Audio(a) => missing(&a.file),
+            BlockKind::Midi(m) => missing(&m.file),
+            _ => false,
+        })
+        .then_some("Missing clip")
+}
+
+/// "Opening", "Opening and Ballad", "Opening, Ballad and 3 more".
+pub(crate) fn list_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [a] => a.clone(),
+        [a, b] => format!("{a} and {b}"),
+        [a, b, c] => format!("{a}, {b} and {c}"),
+        [a, b, rest @ ..] => format!("{a}, {b} and {} more", rest.len()),
+    }
+}
+
+fn top_bar(ui: &mut Ui, app: &mut App) {
+    egui::Panel::top("top").exact_size(56.0).resizable(false).frame(Frame::new().fill(theme::GROUND)).show(ui, |ui| {
+        let full = ui.max_rect();
+        let p = ui.painter();
+        let logo = Rect::from_min_size(pos2(full.left() + 20.0, full.center().y - 13.0), Vec2::splat(26.0));
+        icons::logo(p, logo);
+        theme::text(
+            p,
+            pos2(logo.right() + 10.0, full.center().y),
+            Align2::LEFT_CENTER,
+            brand::SHORT,
+            16.0,
+            700.0,
+            theme::TEXT,
+        );
+        let rest = Rect::from_min_max(pos2(full.left() + 208.0, full.top()), pos2(full.right() - 16.0, full.bottom()));
+        widgets::region(ui, rest, |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                transport(ui, app);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    if widgets::primary(ui, None, "Go live")
+                        .on_hover_text("Stage mode: big, simple, hands-off")
+                        .clicked()
+                    {
+                        app.set_page(Page::Stage);
+                    }
+                    let problems = app.health().problems().count();
+                    if status_link(ui, problems).clicked() {
+                        app.set_page(Page::Home);
+                    }
+                    if app.is_dirty() {
+                        widgets::label(ui, "Saving…");
+                    }
+                });
             });
         });
     });
 }
 
-fn file_menu(ui: &mut Ui, app: &mut App, services: &Services) {
+/// "2 to fix" with a red light, or "Ready" with a green one.
+fn status_link(ui: &mut Ui, problems: usize) -> egui::Response {
+    let text = if problems == 0 { "Ready".to_string() } else { format!("{problems} to fix") };
+    let g = theme::galley(ui.painter(), &text, 13.5, 500.0, 200.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 40.0, 36.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.rect_filled(rect, 8.0, theme::CARD);
+    }
+    p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 4.0, theme::status(problems == 0));
+    p.galley(pos2(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the soundcheck")
+}
+
+/// Back to start, play, stop, and where the song is.
+pub(crate) fn transport(ui: &mut Ui, app: &mut App) {
+    let play = playing(app);
+    if widgets::icon_button_sized(ui, Icon::Start, "Back to the start", 36.0, theme::TEXT2).clicked() {
+        app.engine.seek(0.0);
+    }
+    let (icon, tip) = if play { (Icon::Pause, "Pause (Space)") } else { (Icon::Play, "Play (Space)") };
+    if widgets::icon_button_sized(ui, icon, tip, 36.0, theme::TEXT).clicked() {
+        toggle_play(app);
+    }
+    if widgets::icon_button_sized(ui, Icon::Stop, "Stop", 36.0, theme::TEXT2).clicked() {
+        app.engine.stop();
+        app.engine.seek(0.0);
+    }
+    ui.add_space(14.0);
+    let sh = app.engine.shared();
+    let (bar, beat) = songs::tempo_map(app).bar_beat(sh.beat());
+    let sig = sh.sig();
+    let song = app.ui.song.clone().unwrap_or_default();
+    let parts: [(&str, String, &str); 4] = [
+        ("Bar", format!("{bar}.{}", beat.floor() as i64), ""),
+        ("", format!("{:.0}", sh.bpm()), "bpm"),
+        ("", format!("{}/{}", sig[0], sig[1]), ""),
+        ("", String::new(), ""),
+    ];
+    let p = ui.painter().clone();
+    let mut widths = Vec::new();
+    for (i, (pre, value, post)) in parts.iter().enumerate() {
+        let w = if i == 3 {
+            theme::galley(&p, &song, 13.0, 400.0, 220.0).size().x
+        } else {
+            let pre = if pre.is_empty() { 0.0 } else { theme::galley(&p, pre, 12.0, 400.0, 99.0).size().x + 6.0 };
+            let post = if post.is_empty() { 0.0 } else { theme::galley(&p, post, 12.0, 400.0, 99.0).size().x + 5.0 };
+            let min = if i == 0 { 34.0 } else { 0.0 };
+            pre + theme::galley(&p, value, 17.0, 600.0, 99.0).size().x.max(min) + post
+        };
+        widths.push(w + 28.0);
+    }
+    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), 38.0), Sense::hover());
+    p.rect_filled(rect, 9.0, theme::FIELD);
+    let mut x = rect.left();
+    let y = rect.center().y;
+    for (i, ((pre, value, post), w)) in parts.iter().zip(&widths).enumerate() {
+        if i > 0 {
+            p.line_segment([pos2(x, y - 10.0), pos2(x, y + 10.0)], egui::Stroke::new(1.0, theme::EDGE));
+        }
+        let mut cx = x + 14.0;
+        if i == 3 {
+            theme::text_max(&p, pos2(cx, y), Align2::LEFT_CENTER, &song, 13.0, 400.0, theme::TEXT2, 220.0);
+        } else {
+            if !pre.is_empty() {
+                cx = theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, pre, 12.0, 400.0, theme::TEXT3).right()
+                    + 6.0;
+            }
+            cx = theme::text(&p, pos2(cx, y), Align2::LEFT_CENTER, value, 17.0, 600.0, theme::TEXT).right() + 5.0;
+            if !post.is_empty() {
+                theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, post, 12.0, 400.0, theme::TEXT3);
+            }
+        }
+        x += w;
+    }
+}
+
+fn sidebar(ui: &mut Ui, app: &mut App, services: &Services) {
+    ui.spacing_mut().item_spacing.y = 2.0;
+    ui.add_space(0.0);
+    ui.horizontal(|ui| {
+        ui.add_space(4.0);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            widgets::label(ui, "Project");
+            let name = app.project.name();
+            widgets::select(ui, "project", &name, ui.available_width() - 4.0, |ui| project_menu(ui, app, services));
+        });
+    });
+    ui.add_space(16.0);
+    let problems = app.health().problems().count();
+    let counts = [
+        (Page::Home, Icon::Soundcheck, None),
+        (Page::Instruments, Icon::Keyboard, Some(app.project.presets.len())),
+        (Page::Songs, Icon::Song, Some(app.project.songs.len())),
+        (Page::Setlists, Icon::List, Some(app.project.setlists.len())),
+        (Page::Surfaces, Icon::Surface, None),
+    ];
+    for (page, icon, count) in counts {
+        let badge = if page == Page::Home { problems } else { 0 };
+        nav(ui, app, page, icon, count, badge);
+    }
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+        cpu(ui, app.engine.shared().load());
+        ui.add_space(8.0);
+        nav(ui, app, Page::Settings, Icon::Settings, None, 0);
+    });
+}
+
+fn project_menu(ui: &mut Ui, app: &mut App, services: &Services) {
     if let Some(pick) = &services.pick_folder {
-        if ui.button("New project…").clicked()
+        if widgets::action(ui, Icon::Plus, "New project…").clicked()
             && let Some(dir) = pick("New project: choose an empty folder")
         {
             let r = backline_app::new_project(&dir).and_then(|()| app.switch(&dir));
             app.message = r.err();
         }
-        if ui.button("Open project…").clicked()
+        if widgets::action(ui, Icon::Folder, "Open project…").clicked()
             && let Some(dir) = pick("Open project folder")
         {
             app.message = app.switch(&dir).err();
         }
     }
     if let Some(dir) = &services.demo_dir
-        && ui.button("Open demo project").clicked()
+        && widgets::action(ui, Icon::Song, "Open the demo project").clicked()
     {
         let r = backline_app::demo::write(dir).and_then(|()| app.switch(dir));
         app.message = r.err();
     }
-    if ui.button("Save now").clicked() {
+    if widgets::action(ui, Icon::Check, "Save now").clicked() {
         app.save();
     }
     ui.separator();
-    ui.label(RichText::new(app.project.root.display().to_string()).small().color(theme::MUTED));
-}
-
-/// Play/stop, position and tempo of the current song.
-pub(crate) fn transport(ui: &mut Ui, app: &mut App) {
-    let sh = app.engine.shared();
-    let playing = sh.playing.load(std::sync::atomic::Ordering::Relaxed);
-    let (beat, bpm, sig) = (sh.beat(), sh.bpm(), sh.sig());
-    if ui.button("⏮").on_hover_text("Back to the start").clicked() {
-        app.engine.seek(0.0);
-    }
-    let play = if playing { "⏸" } else { "▶" };
-    if ui.button(play).on_hover_text("Play / stop (Space)").clicked() {
-        toggle_play(app);
-    }
-    if ui.button("⏹").clicked() {
-        app.engine.stop();
-        app.engine.seek(0.0);
-    }
-    let tempo = songs::tempo_map(app);
-    let (bar, b) = tempo.bar_beat(beat);
-    ui.label(RichText::new(format!("{bar}.{}", b.floor() as i64)).monospace().size(16.0).color(theme::TEXT));
-    ui.label(RichText::new(format!("{bpm:.1} bpm  {}/{}", sig[0], sig[1])).monospace().color(theme::MUTED));
-    if let Some(song) = &app.ui.song {
-        ui.label(RichText::new(song).color(theme::ACCENT));
-    }
-}
-
-fn sidebar(ui: &mut Ui, app: &mut App) {
-    ui.add_space(8.0);
-    let name = app.project.name();
-    if ui
-        .add(
-            egui::Button::new(RichText::new(format!("🏠 {name}")).strong().size(15.0).color(theme::ACCENT))
-                .frame(false),
-        )
-        .clicked()
-    {
-        app.set_page(Page::Home);
-    }
+    ui.add_enabled_ui(app.can_undo(), |ui| {
+        if widgets::action(ui, Icon::Left, "Undo").clicked() {
+            app.undo();
+        }
+    });
+    ui.add_enabled_ui(app.can_redo(), |ui| {
+        if widgets::action(ui, Icon::Right, "Redo").clicked() {
+            app.redo();
+        }
+    });
     ui.separator();
-    for page in Page::SIDEBAR.into_iter().skip(1) {
-        let icon = match page {
-            Page::Instruments => "🎹",
-            Page::Songs => "🎵",
-            Page::Setlists => "📋",
-            Page::Surfaces => "🕹",
-            _ => "⚙",
-        };
-        let text = RichText::new(format!("{icon}  {}", page.label())).size(15.0);
-        if ui.add_sized([150.0, 32.0], egui::Button::selectable(app.ui.page == page, text)).clicked() {
-            app.set_page(page);
-        }
-    }
-    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        widgets::hint(ui, brand::NAME);
-        let load = app.engine.shared().load();
-        widgets::hint(ui, &format!("DSP {:.0}%", load * 100.0));
-    });
+    widgets::hint(ui, &app.project.root.display().to_string());
 }
 
-/// A text field + button that returns the entered name once.
-pub(crate) fn name_entry(ui: &mut Ui, buf: &mut String, button: &str, taken: impl Fn(&str) -> bool) -> Option<String> {
-    let mut out = None;
-    ui.horizontal(|ui| {
-        let r = ui.add(egui::TextEdit::singleline(buf).hint_text("Name").desired_width(140.0));
-        let valid = backline_model::valid_name(buf) && !taken(buf.trim());
-        let go = ui.add_enabled(valid, egui::Button::new(button)).clicked()
-            || (valid && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
-        if go {
-            out = Some(buf.trim().to_string());
-            buf.clear();
-        }
-    });
-    out
+fn nav(ui: &mut Ui, app: &mut App, page: Page, icon: Icon, count: Option<usize>, problems: usize) {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 40.0), Sense::click());
+    let on = app.ui.page == page;
+    let hot = resp.hovered();
+    let p = ui.painter();
+    if on || hot {
+        p.rect_filled(rect, 10.0, if on { theme::CARD } else { theme::NAV_HOVER });
+    }
+    let fg = if on || hot { theme::TEXT } else { theme::TEXT2 };
+    let icon_rect = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 10.0), Vec2::splat(20.0));
+    icons::paint(p, icon_rect, icon, if on { theme::ACCENT } else { fg });
+    let weight = if on { 600.0 } else { 550.0 };
+    theme::text(p, pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, page.label(), 14.0, weight, fg);
+    if problems > 0 {
+        widgets::badge(p, pos2(rect.right() - 22.0, rect.center().y), problems);
+    } else if let Some(n) = count {
+        let pos = pos2(rect.right() - 12.0, rect.center().y);
+        theme::text(p, pos, Align2::RIGHT_CENTER, &n.to_string(), 12.0, 400.0, theme::TEXT3);
+    }
+    if resp.clicked() {
+        app.set_page(page);
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Link, true, on, page.label()));
+}
+
+/// The audio thread's load as a thin bar.
+fn cpu(ui: &mut Ui, load: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let p = ui.painter();
+    let y = rect.center().y;
+    let label = theme::text(p, pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, "CPU", 12.0, 400.0, theme::TEXT3);
+    let pct = format!("{:.0}%", load * 100.0);
+    let value = theme::text(p, pos2(rect.right() - 12.0, y), Align2::RIGHT_CENTER, &pct, 12.0, 400.0, theme::TEXT3);
+    let bar = Rect::from_min_max(pos2(label.right() + 10.0, y - 2.0), pos2(value.left() - 10.0, y + 2.0));
+    p.rect_filled(bar, 2.0, theme::CARD);
+    let color = if load > 0.85 {
+        theme::PROBLEM
+    } else if load > 0.6 {
+        theme::ACCENT
+    } else {
+        theme::READY
+    };
+    let fill = Rect::from_min_size(bar.min, vec2(bar.width() * load.clamp(0.0, 1.0), bar.height()));
+    p.rect_filled(fill, 2.0, color);
 }
 
 #[cfg(test)]
 mod tests {
     /// Every non-ASCII character in the UI sources has a glyph in the bundled fonts.
     #[test]
-    fn icons_have_glyphs() {
+    fn text_has_glyphs() {
         let sources = [
             include_str!("lib.rs"),
-            include_str!("home.rs"),
-            include_str!("instruments.rs"),
-            include_str!("chain.rs"),
+            include_str!("blocks.rs"),
             include_str!("browser.rs"),
-            include_str!("songs.rs"),
+            include_str!("chain.rs"),
+            include_str!("home.rs"),
+            include_str!("icons.rs"),
+            include_str!("instruments.rs"),
             include_str!("setlists.rs"),
-            include_str!("surfaces.rs"),
             include_str!("settings.rs"),
+            include_str!("songs.rs"),
             include_str!("stage.rs"),
+            include_str!("surfaces.rs"),
+            include_str!("theme.rs"),
             include_str!("widgets.rs"),
         ];
         let mut chars: Vec<char> = sources.iter().flat_map(|s| s.chars()).filter(|c| !c.is_ascii()).collect();
         chars.sort_unstable();
         chars.dedup();
         let ctx = egui::Context::default();
+        crate::install(&ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
         out.textures_delta.clear();
         let missing: String = chars

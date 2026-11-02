@@ -1,14 +1,13 @@
 # Brontosound Backline
 
-The backline for musicians who play live: instrument presets, backing tracks, MIDI clips,
+The backline for musicians who play live: keyboard patches, backing tracks, MIDI clips,
 scenes and setlists, checked before the show and hands-off on stage.
 
-- **Home**: a pre-show checklist. Controllers, audio interface, outputs, plugins and clips are
-  checked against the setlist; when everything is green, go live.
-- **Instruments**: presets are chains of instruments and effects, with layers and keyboard
-  splits. Pick the few parameters that matter as *controls* and map them onto a virtual
-  control surface.
-- **Songs**: a timeline of blocks (preset changes, audio clips, MIDI clips, tempo, scenes).
+- **Soundcheck**: keyboards, audio interface, outputs, plug-ins and clips are checked against
+  the setlist, with what to fix in plain words; then go live.
+- **Patches**: chains of instruments and effects, with layers and keyboard splits. Pick the
+  few settings that matter as *controls* and put them on a virtual control surface.
+- **Songs**: a timeline of blocks (patch changes, audio clips, MIDI clips, tempo, scenes).
   Scenes are reusable pieces of a song: edit a verse once, every verse follows.
 - **Stage mode**: big, readable, driven by Space, arrows, foot switches or surface buttons.
 - **AI**: an MCP server lets an assistant read and edit the project and drive the app.

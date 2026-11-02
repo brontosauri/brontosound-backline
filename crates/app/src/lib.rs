@@ -59,8 +59,8 @@ impl Page {
 
     pub fn label(self) -> &'static str {
         match self {
-            Page::Home => "Home",
-            Page::Instruments => "Instruments",
+            Page::Home => "Soundcheck",
+            Page::Instruments => "Patches",
             Page::Songs => "Songs",
             Page::Setlists => "Setlists",
             Page::Surfaces => "Surfaces",

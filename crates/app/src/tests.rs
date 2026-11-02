@@ -30,9 +30,7 @@ fn demo_opens_with_only_hardware_problems() {
     let (ok, total) = h.plugins;
     assert_eq!(ok, total, "{h:?}");
     for c in h.problems() {
-        let hw =
-            c.what.starts_with("Audio interface") || c.what.contains("connected") || c.what.contains("MIDI output");
-        assert!(hw, "unexpected problem: {}", c.what);
+        assert_eq!(c.page, Some(crate::Page::Settings), "unexpected problem: {}", c.what);
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
