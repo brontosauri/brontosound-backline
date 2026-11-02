@@ -88,6 +88,14 @@ pub(crate) struct View {
     pub(crate) setlist: Option<String>,
     /// When stage mode started.
     pub(crate) since: Option<Instant>,
+    pub(crate) play_from: songs::PlayFrom,
+    /// Where the timeline was last clicked, and the start of the last selected block, in…
+    pub(crate) start: f64,
+    pub(crate) picked: Option<f64>,
+    /// …this song and scene.
+    timeline: (Option<String>, Option<String>),
+    /// Timeline scroll, in pixels.
+    pub(crate) scroll: f32,
     /// The page drawn last frame.
     page: Option<Page>,
 }
@@ -116,6 +124,11 @@ impl Default for View {
             tab: settings::Tab::Audio,
             setlist: None,
             since: None,
+            play_from: songs::PlayFrom::default(),
+            start: 0.0,
+            picked: None,
+            timeline: (None, None),
+            scroll: 0.0,
             page: None,
         }
     }
@@ -143,7 +156,13 @@ impl Shell {
         let events = app.tick();
         absorb(&mut app, &mut self.view, &events);
         ui.ctx().request_repaint_after(Duration::from_millis(40));
-        shortcuts(ui, &mut app);
+        let timeline = (app.ui.song.clone(), app.ui.scene.clone());
+        if self.view.timeline != timeline {
+            self.view.timeline = timeline;
+            self.view.start = 0.0;
+            self.view.picked = None;
+        }
+        shortcuts(ui, &mut app, &self.view);
         let page = app.ui.page;
         if self.view.page != Some(page) {
             self.view.page = Some(page);
@@ -155,7 +174,7 @@ impl Shell {
             stage::show(ui, &mut app, &self.view);
             return;
         }
-        top_bar(ui, &mut app);
+        top_bar(ui, &mut app, &mut self.view);
         egui::Panel::left("sidebar")
             .exact_size(208.0)
             .resizable(false)
@@ -210,7 +229,7 @@ fn absorb(app: &mut App, v: &mut View, events: &[Event]) {
     }
 }
 
-fn shortcuts(ui: &mut Ui, app: &mut App) {
+fn shortcuts(ui: &mut Ui, app: &mut App, v: &View) {
     let typing = ui.ctx().egui_wants_keyboard_input();
     let (undo, redo, space, left, right, esc) = ui.input(|i| {
         let cmd = i.modifiers.command;
@@ -233,7 +252,7 @@ fn shortcuts(ui: &mut Ui, app: &mut App) {
         app.redo();
     }
     if space {
-        toggle_play(app);
+        toggle_play(app, v);
     }
     if app.ui.page == Page::Stage {
         if left {
@@ -252,12 +271,21 @@ pub(crate) fn playing(app: &App) -> bool {
     app.engine.shared().playing.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-pub(crate) fn toggle_play(app: &mut App) {
+/// Pauses, or plays from where Play from says (the Live page goes on from the playhead).
+pub(crate) fn toggle_play(app: &mut App, v: &View) {
     if playing(app) {
         app.engine.stop();
-    } else {
-        app.engine.play();
+        return;
     }
+    if app.ui.page != Page::Stage {
+        let from = match v.play_from {
+            songs::PlayFrom::Playhead => songs::snap_down(v.snap, &songs::tempo_map(app), app.engine.shared().beat()),
+            songs::PlayFrom::Selection => v.picked.unwrap_or(0.0),
+            songs::PlayFrom::LastStart => v.start,
+        };
+        app.engine.seek(from);
+    }
+    app.engine.play();
 }
 
 /// What keeps a song from playing as written, if anything.
@@ -285,7 +313,7 @@ pub(crate) fn list_names(names: &[String]) -> String {
     }
 }
 
-fn top_bar(ui: &mut Ui, app: &mut App) {
+fn top_bar(ui: &mut Ui, app: &mut App, v: &mut View) {
     egui::Panel::top("top").exact_size(56.0).resizable(false).frame(Frame::new().fill(theme::GROUND)).show(ui, |ui| {
         let full = ui.max_rect();
         let p = ui.painter();
@@ -304,7 +332,7 @@ fn top_bar(ui: &mut Ui, app: &mut App) {
         widgets::region(ui, rest, |ui| {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                transport(ui, app);
+                transport(ui, app, v);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 12.0;
                     if widgets::primary(ui, None, "Go live")
@@ -341,14 +369,15 @@ fn status_link(ui: &mut Ui, problems: usize) -> egui::Response {
 }
 
 /// Back to start, play, stop, and where the song is.
-pub(crate) fn transport(ui: &mut Ui, app: &mut App) {
+fn transport(ui: &mut Ui, app: &mut App, v: &mut View) {
     let play = playing(app);
     if widgets::icon_button_sized(ui, Icon::Start, "Back to the start", 36.0, theme::TEXT2).clicked() {
         app.engine.seek(0.0);
+        v.start = 0.0;
     }
     let (icon, tip) = if play { (Icon::Pause, "Pause (Space)") } else { (Icon::Play, "Play (Space)") };
     if widgets::icon_button_sized(ui, icon, tip, 36.0, theme::TEXT).clicked() {
-        toggle_play(app);
+        toggle_play(app, v);
     }
     if widgets::icon_button_sized(ui, Icon::Stop, "Stop", 36.0, theme::TEXT2).clicked() {
         app.engine.stop();

@@ -38,7 +38,7 @@ pub fn show(ui: &mut Ui, app: &mut App, v: &View) {
         .exact_size(116.0)
         .resizable(false)
         .frame(Frame::new().fill(FOOT).inner_margin(Margin::symmetric(44, 0)))
-        .show(ui, |ui| footer(ui, app, &songs, index));
+        .show(ui, |ui| footer(ui, app, v, &songs, index));
     egui::Panel::right("stage_setlist")
         .exact_size(360.0)
         .resizable(false)
@@ -321,8 +321,6 @@ fn song_map(ui: &mut Ui, app: &mut App, name: &str) {
     let px = x(beat);
     p.rect_filled(Rect::from_min_max(pos2(px - 1.5, top), pos2(px + 1.5, bottom + 6.0)), 2.0, theme::ACCENT);
     if let Some(h) = hover {
-        let hx = x(h);
-        p.line_segment([pos2(hx, top), pos2(hx, bottom)], Stroke::new(1.0, theme::TEXT));
         let (bar, b) = tempo.bar_beat(h + 1e-9);
         let text = match (scenes.iter().find(|s| (s.1 - h).abs() < 1e-6), snap) {
             (Some(s), _) => format!("{} · bar {bar}", s.0),
@@ -330,12 +328,7 @@ fn song_map(ui: &mut Ui, app: &mut App, name: &str) {
             (None, Snap::Off) => format!("Bar {bar}.{} · {}", b.floor() as i64, widgets::clock(tempo.seconds_at(h))),
             _ => format!("Bar {bar}.{}", b.floor() as i64),
         };
-        let g = theme::galley(p, &text, 11.0, 600.0, 300.0);
-        let w = g.size().x + 16.0;
-        let cx = hx.clamp(ruler.left() + w / 2.0, (ruler.right() - w / 2.0).max(ruler.left() + w / 2.0));
-        let chip = Rect::from_center_size(pos2(cx, top + 9.0), vec2(w, 18.0));
-        p.rect_filled(chip, 6.0, theme::HOVER);
-        p.galley(chip.center() - g.size() / 2.0, g, theme::TEXT);
+        widgets::cursor(p, x(h), top, bottom, &text, ruler);
     }
 
     if let Some(t) = target {
@@ -585,7 +578,7 @@ fn snap_picker(ui: &mut Ui, app: &mut App) {
     }
 }
 
-fn footer(ui: &mut Ui, app: &mut App, songs: &[String], index: Option<usize>) {
+fn footer(ui: &mut Ui, app: &mut App, v: &View, songs: &[String], index: Option<usize>) {
     let rect = ui.max_rect();
     widgets::region(ui, rect, |ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -602,7 +595,7 @@ fn footer(ui: &mut Ui, app: &mut App, songs: &[String], index: Option<usize>) {
             let tip = if play { "Pause (Space)" } else { "Play (Space)" };
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tip));
             if resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                toggle_play(app);
+                toggle_play(app, v);
             }
             let has_next = index.map_or(!songs.is_empty(), |i| i + 1 < songs.len());
             ui.add_enabled_ui(has_next, |ui| {

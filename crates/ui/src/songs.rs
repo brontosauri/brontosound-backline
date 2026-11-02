@@ -17,16 +17,27 @@ use egui::{
 
 const RULER: f32 = 28.0;
 const LABELS: f32 = 72.0;
-const DROP: f32 = 46.0;
+
+/// Where Play starts on the editing pages.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) enum PlayFrom {
+    /// Where the playhead stopped, on the grid.
+    Playhead,
+    /// The last selected block.
+    Selection,
+    /// Where the timeline was last clicked.
+    #[default]
+    LastStart,
+}
 
 /// A block being moved or resized.
 pub(crate) struct BlockDrag {
     index: usize,
     at: f64,
-    row: u32,
     len: f64,
     resize: bool,
-    delta: egui::Vec2,
+    /// Where the pointer was pressed.
+    origin: Pos2,
 }
 
 /// Tempo map of what the transport plays.
@@ -308,29 +319,6 @@ fn tab(ui: &mut Ui, on: bool, icon: Option<Icon>, text: &str) -> egui::Response 
 
 fn toolbar(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if tab(ui, app.ui.scene.is_none(), None, "Main").clicked() {
-            app.cue(Some(song), None);
-        }
-        let scenes: Vec<String> =
-            app.project.songs.get(song).map(|s| s.scenes.keys().cloned().collect()).unwrap_or_default();
-        for s in &scenes {
-            if tab(ui, app.ui.scene.as_ref() == Some(s), Some(Icon::Scene), s).clicked() {
-                app.cue(Some(song), Some(s));
-            }
-        }
-        if widgets::button(ui, Look::Ghost, Some(Icon::Plus), "Scene", 30.0)
-            .on_hover_text("A new scene: edit it once, use it many times")
-            .clicked()
-        {
-            let name = unique_name("Scene", |n| scenes.iter().any(|s| s == n));
-            if let Some(s) = app.project.songs.get_mut(song) {
-                s.scenes.insert(name.clone(), Timeline::default());
-            }
-            app.commit("New scene");
-            app.cue(Some(song), Some(&name));
-            widgets::start_rename(ui.ctx(), "scene", &name);
-        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mut add = None;
@@ -349,7 +337,8 @@ fn toolbar(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
                     let row = timeline_mut(app, song)
                         .and_then(|t| t.blocks.iter().find(|b| matches!(b.kind, BlockKind::Tempo(_))).map(|b| b.row))
                         .unwrap_or(0);
-                    insert(app, song, at, row, BlockKind::Tempo(TempoBlock { points: vec![point] }), 0.0);
+                    let kind = BlockKind::Tempo(TempoBlock { points: vec![point] });
+                    insert(app, song, Block { row, at, len: 0.0, kind }, &[]);
                 }
                 Some(false) => {
                     if let Some(t) = timeline_mut(app, song) {
@@ -359,36 +348,75 @@ fn toolbar(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
                 }
                 None => {}
             }
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             if widgets::icon_button_sized(ui, Icon::Plus, "Zoom in", 28.0, theme::TEXT2).clicked() {
                 v.zoom = (v.zoom * 1.25).min(80.0);
             }
             let mut t = ((v.zoom / 3.0).ln() / (80.0f32 / 3.0).ln()).clamp(0.0, 1.0);
-            if widgets::slider(ui, &mut t, 80.0).changed() {
+            if widgets::slider(ui, &mut t, 64.0).changed() {
                 v.zoom = 3.0 * (80.0f32 / 3.0).powf(t);
             }
             if widgets::icon_button_sized(ui, Icon::Minus, "Zoom out", 28.0, theme::TEXT2).clicked() {
                 v.zoom = (v.zoom / 1.25).max(3.0);
             }
-            ui.add_space(12.0);
+            ui.add_space(8.0);
             let snaps = [(-1.0, "Bar"), (1.0, "Beat"), (0.5, "1/2 beat"), (0.25, "1/4 beat"), (0.0, "Off")];
             let options: Vec<(u8, String)> =
                 snaps.iter().enumerate().map(|(i, s)| (i as u8, s.1.to_string())).collect();
             let mut i = snaps.iter().position(|s| s.0 == v.snap).unwrap_or(1) as u8;
-            ui.scope(|ui| {
-                if widgets::choose(ui, "snap", &mut i, &options, 104.0) {
-                    v.snap = snaps.get(usize::from(i)).map_or(1.0, |s| s.0);
-                }
-            });
-            ui.add_space(4.0);
+            if widgets::choose(ui, "snap", &mut i, &options, 94.0) {
+                v.snap = snaps.get(usize::from(i)).map_or(1.0, |s| s.0);
+            }
             widgets::label(ui, "Snap to");
+            ui.add_space(8.0);
+            let froms = [
+                (PlayFrom::Playhead, "Playhead"),
+                (PlayFrom::Selection, "Selection"),
+                (PlayFrom::LastStart, "Last start"),
+            ];
+            let options: Vec<(PlayFrom, String)> = froms.iter().map(|(f, l)| (*f, l.to_string())).collect();
+            widgets::choose(ui, "play_from", &mut v.play_from, &options, 102.0);
+            widgets::label(ui, "Play from");
+            ui.add_space(12.0);
+            // The scene tabs get what is left, and scroll when there are many.
+            egui::ScrollArea::horizontal()
+                .id_salt("scene_tabs")
+                .auto_shrink([false, true])
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .show(ui, |ui| {
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| scene_tabs(ui, app, song));
+                });
         });
     });
 }
 
-/// Adds a block, checking scene cycles.
-pub(crate) fn insert(app: &mut App, song: &str, at: f64, row: u32, kind: BlockKind, len: f64) {
-    if let (BlockKind::Scene(name), Some(s)) = (&kind, app.project.songs.get(song)) {
+/// Main, then a tab per scene, then a new scene.
+fn scene_tabs(ui: &mut Ui, app: &mut App, song: &str) {
+    ui.spacing_mut().item_spacing.x = 4.0;
+    if tab(ui, app.ui.scene.is_none(), None, "Main").clicked() {
+        app.cue(Some(song), None);
+    }
+    let scenes: Vec<String> =
+        app.project.songs.get(song).map(|s| s.scenes.keys().cloned().collect()).unwrap_or_default();
+    for s in &scenes {
+        if tab(ui, app.ui.scene.as_ref() == Some(s), Some(Icon::Scene), s).clicked() {
+            app.cue(Some(song), Some(s));
+        }
+    }
+    if widgets::icon_button_sized(ui, Icon::Plus, "New scene", 30.0, theme::TEXT2).clicked() {
+        let name = unique_name("Scene", |n| scenes.iter().any(|s| s == n));
+        if let Some(s) = app.project.songs.get_mut(song) {
+            s.scenes.insert(name.clone(), Timeline::default());
+        }
+        app.commit("New scene");
+        app.cue(Some(song), Some(&name));
+        widgets::start_rename(ui.ctx(), "scene", &name);
+    }
+}
+
+/// Adds `block`, checking scene cycles. `rows` moves the timeline's other blocks to make room.
+pub(crate) fn insert(app: &mut App, song: &str, block: Block, rows: &[u32]) {
+    if let (BlockKind::Scene(name), Some(s)) = (&block.kind, app.project.songs.get(song)) {
         let inside = app.ui.scene.as_deref();
         if inside == Some(name.as_str()) || inside.is_some_and(|cur| s.uses_scene(Some(name), cur)) {
             app.message = Some(format!("{name} can't go inside itself"));
@@ -396,16 +424,44 @@ pub(crate) fn insert(app: &mut App, song: &str, at: f64, row: u32, kind: BlockKi
         }
     }
     let Some(t) = timeline_mut(app, song) else { return };
-    t.rows = t.rows.max(row + 1);
-    t.blocks.push(Block { row, at: at.max(0.0), len, kind });
+    for (b, row) in t.blocks.iter_mut().zip(rows) {
+        b.row = *row;
+    }
+    t.rows = t.rows.max(block.row + 1);
+    t.blocks.push(Block { at: block.at.max(0.0), ..block });
     let i = t.blocks.len() - 1;
     app.ui.block = Some(i);
     app.commit("Add block");
 }
 
+/// `beat` on the nearest line of `grid` (beats; negative: a bar; 0: off).
 fn snap(grid: f64, tempo: &TempoMap, beat: f64) -> f64 {
+    snap_by(grid, tempo, beat, f64::round)
+}
+
+/// `beat` on the line of `grid` at or before it.
+pub(crate) fn snap_down(grid: f64, tempo: &TempoMap, beat: f64) -> f64 {
+    snap_by(grid, tempo, beat, |x| (x + 1e-9).floor())
+}
+
+fn snap_by(grid: f64, tempo: &TempoMap, beat: f64, round: fn(f64) -> f64) -> f64 {
     let grid = if grid < 0.0 { bar_len(tempo.sig_at(beat)) } else { grid };
-    if grid <= 0.0 { beat.max(0.0) } else { ((beat / grid).round() * grid).max(0.0) }
+    if grid <= 0.0 { beat.max(0.0) } else { (round(beat / grid) * grid).max(0.0) }
+}
+
+/// "Bar 5", "Bar 5.3" or "Bar 5.3.2" (sixteenths), as fine as `grid`; with the time when off.
+fn position(tempo: &TempoMap, beat: f64, grid: f64) -> String {
+    let (bar, b) = tempo.bar_beat(beat + 1e-9);
+    let n = b.floor() as i64;
+    if grid < 0.0 {
+        format!("Bar {bar}")
+    } else if grid >= 1.0 {
+        format!("Bar {bar}.{n}")
+    } else if grid > 0.0 {
+        format!("Bar {bar}.{n}.{}", (b.fract() * 4.0 + 1e-6).floor() as i64 + 1)
+    } else {
+        format!("Bar {bar}.{n} · {}", widgets::clock(tempo.seconds_at(beat)))
+    }
 }
 
 pub(crate) fn stem(file: &str) -> String {
@@ -430,10 +486,7 @@ fn row_layout(tl: &Timeline, rows: u32, tall: f32) -> Vec<(f32, f32)> {
     let mut y = RULER;
     (0..rows)
         .map(|r| {
-            let mut kinds = tl.blocks.iter().filter(|b| b.row == r).peekable();
-            let tempo = kinds.peek().is_some()
-                && tl.blocks.iter().filter(|b| b.row == r).all(|b| matches!(b.kind, BlockKind::Tempo(_)));
-            let h = if tempo { 40.0 } else { tall };
+            let h = if tempo_lane(tl.blocks.iter(), r) { 40.0 } else { tall };
             let out = (y, h);
             y += h;
             out
@@ -441,26 +494,140 @@ fn row_layout(tl: &Timeline, rows: u32, tall: f32) -> Vec<(f32, f32)> {
         .collect()
 }
 
+/// Whether row `r` holds only tempo changes: the Tempo lane, short and closed to other blocks.
+fn tempo_lane<'a>(blocks: impl Iterator<Item = &'a Block>, r: u32) -> bool {
+    let mut on = blocks.filter(|b| b.row == r).peekable();
+    on.peek().is_some() && on.all(|b| matches!(b.kind, BlockKind::Tempo(_)))
+}
+
+/// Rows to show: at least `tl.rows`, and always an empty one at the bottom.
+fn shown_rows(tl: &Timeline) -> u32 {
+    tl.blocks.iter().map(|b| b.row + 2).max().unwrap_or(1).max(tl.rows).clamp(1, 64)
+}
+
+/// The row at `y` from the top of the lanes; below the last, the next one.
+fn row_at(layout: &[(f32, f32)], y: f32) -> u32 {
+    layout.iter().position(|(top, h)| y < top + h).unwrap_or(layout.len()) as u32
+}
+
+fn is_flag(kind: &BlockKind) -> bool {
+    matches!(kind, BlockKind::Preset(_) | BlockKind::Tempo(_))
+}
+
+/// Where a block draws in a row at `top`: clips and scenes as long as they play, flags as wide
+/// as their text.
+fn block_rect(p: &Painter, b: &Block, song: &Song, left: f32, top: f32, height: f32, px: f32) -> Rect {
+    let x = left + b.at as f32 * px;
+    if is_flag(&b.kind) {
+        let w = theme::galley(p, &flag_text(&b.kind), 12.0, 600.0, 240.0).size().x + 36.0;
+        Rect::from_min_size(pos2(x, top + 6.0), vec2(w, 26.0))
+    } else {
+        let w = (song.block_len(b) as f32 * px - 2.0).max(14.0);
+        Rect::from_min_size(pos2(x + 1.0, top + 6.0), vec2(w, height - 12.0))
+    }
+}
+
+/// Rows for blocks spanning `spans` (row, start, end) once a block lands on `new`: the blocks it
+/// overlaps move to the lane `below`, pushing what they overlap there in turn.
+fn make_room(spans: &[(u32, f64, f64)], new: (u32, f64, f64), below: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
+    let mut rows: Vec<u32> = spans.iter().map(|s| s.0).collect();
+    let mut queue = vec![(usize::MAX, new)];
+    while let Some((pusher, (row, a, b))) = queue.pop() {
+        let Some(next) = below(row) else { continue };
+        for (i, (r, s)) in rows.iter_mut().zip(spans).enumerate() {
+            if i != pusher && *r == row && s.1 < b && a < s.2 {
+                *r = next;
+                queue.push((i, (next, s.1, s.2)));
+            }
+        }
+    }
+    rows
+}
+
 fn lanes(ui: &mut Ui, app: &mut App, v: &mut View, song_name: &str) {
     let Some(song) = app.project.songs.get(song_name).cloned() else { return };
     let scene = app.ui.scene.clone();
     let Some(tl) = song.timeline(scene.as_deref()).cloned() else { return };
+    if let Some(b) = app.ui.block.and_then(|i| tl.blocks.get(i)) {
+        v.picked = Some(b.at);
+    }
     let tempo = tempo_map(app);
-    let px = v.zoom;
-    let rows = tl.rows.max(tl.blocks.iter().map(|b| b.row + 1).max().unwrap_or(1)).max(1);
-    let layout = row_layout(&tl, rows, if scene.is_some() { 64.0 } else { 76.0 });
-    let height = layout.last().map_or(RULER, |(y, h)| y + h);
-    let (area, _) = ui.allocate_exact_size(vec2(ui.available_width(), height + DROP), Sense::hover());
-    let labels = Rect::from_min_size(area.min, vec2(LABELS, height));
-    let lanes = Rect::from_min_max(pos2(area.left() + LABELS, area.top()), pos2(area.right(), area.top() + height));
+    let (px, grid) = (v.zoom, v.snap);
+    let tall = if scene.is_some() { 64.0 } else { 76.0 };
+    let width = ui.available_width();
+    let origin = ui.cursor().min;
     let p = ui.painter().clone();
+
+    // A block of this timeline or a browser item being dragged over the lanes shows where it
+    // would land; what it overlaps there moves down a lane. Release does what the preview shows.
+    let base = row_layout(&tl, shown_rows(&tl), tall);
+    let bottom = origin.y + base.last().map_or(RULER, |(y, h)| y + h);
+    let over = Rect::from_min_max(pos2(origin.x + LABELS, origin.y), pos2(origin.x + width, bottom));
+    let pointer = ui.ctx().pointer_interact_pos();
+    if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        v.drag = None;
+    }
+    let mut moving: Option<(Option<usize>, Block)> = None;
+    if let Some(d) = &v.drag
+        && let Some(b) = tl.blocks.get(d.index)
+        && let Some(pos) = pointer
+    {
+        let dx = f64::from((pos.x - d.origin.x) / px);
+        let mut nb = b.clone();
+        if d.resize {
+            nb.len = (snap(grid, &tempo, d.at + d.len + dx) - d.at).max(0.25);
+        } else {
+            nb.at = snap(grid, &tempo, d.at + dx);
+            nb.row = row_at(&base, pos.y - origin.y).min(63);
+        }
+        moving = Some((Some(d.index), nb));
+    } else if let Some(drag) = egui::DragAndDrop::payload::<Drag>(ui.ctx())
+        && ui.rect_contains_pointer(over)
+        && let Some(pos) = pointer
+    {
+        let at = snap(grid, &tempo, f64::from((pos.x - over.left() + v.scroll) / px));
+        moving = new_block(app, &drag, row_at(&base, pos.y - origin.y).min(63), at, &tempo).map(|g| (None, g));
+    }
+    let mut shown = tl.clone();
+    if let Some((index, nb)) = &mut moving {
+        let others = || tl.blocks.iter().enumerate().filter(|(i, _)| Some(*i) != *index).map(|(_, b)| b);
+        let open = |r: u32| !tempo_lane(others(), r);
+        if let (BlockKind::Tempo(_), Some(b)) = (&nb.kind, index.and_then(|i| tl.blocks.get(i))) {
+            nb.row = b.row;
+        } else {
+            nb.row = (nb.row..64).find(|r| open(*r)).unwrap_or(nb.row);
+            let span = |b: &Block| (b.row, b.at, f64::from(block_rect(&p, b, &song, 0.0, 0.0, tall, px).right() / px));
+            let spans: Vec<_> = tl
+                .blocks
+                .iter()
+                .enumerate()
+                .map(|(i, b)| if Some(i) == *index { (u32::MAX, 0.0, 0.0) } else { span(b) })
+                .collect();
+            let below = |r: u32| (r + 1..64).find(|x| open(*x));
+            for (b, row) in shown.blocks.iter_mut().zip(make_room(&spans, span(nb), below)) {
+                b.row = row;
+            }
+        }
+        match index.and_then(|i| shown.blocks.get_mut(i)) {
+            Some(b) => *b = nb.clone(),
+            None => shown.blocks.push(nb.clone()),
+        }
+    }
+
+    let layout = row_layout(&shown, shown_rows(&shown), tall);
+    let height = layout.last().map_or(RULER, |(y, h)| y + h);
+    let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let labels = Rect::from_min_size(area.min, vec2(LABELS, height));
+    let lanes = Rect::from_min_max(pos2(area.left() + LABELS, area.top()), area.max);
     p.line_segment(
         [pos2(area.left(), area.top() + RULER), pos2(area.right(), area.top() + RULER)],
         Stroke::new(1.0, theme::EDGE),
     );
-    for (y, h) in &layout {
+    for (i, (y, h)) in layout.iter().enumerate() {
         let bottom = area.top() + y + h;
-        p.line_segment([pos2(area.left(), bottom), pos2(area.right(), bottom)], Stroke::new(1.0, theme::EDGE));
+        if i + 1 < layout.len() {
+            p.line_segment([pos2(area.left(), bottom), pos2(area.right(), bottom)], Stroke::new(1.0, theme::EDGE));
+        }
         if *h < 50.0 {
             let at = pos2(labels.left() + 14.0, area.top() + y + h / 2.0);
             theme::text(&p, at, Align2::LEFT_CENTER, "Tempo", 12.0, 400.0, theme::TEXT3);
@@ -469,39 +636,40 @@ fn lanes(ui: &mut Ui, app: &mut App, v: &mut View, song_name: &str) {
     let len = song.len(scene.as_deref());
     let beats = (len + 16.0).max(f64::from(lanes.width() / px));
     let playhead = app.engine.shared().beat();
-    let grid = v.snap;
-    let mut action: Option<(usize, Block)> = None;
+    let start = match v.play_from {
+        PlayFrom::Playhead => None,
+        PlayFrom::Selection => Some(v.picked.unwrap_or(0.0)),
+        PlayFrom::LastStart => Some(v.start),
+    };
+    let mut stopped = None;
     let mut seek = None;
-    let mut dropped = None;
     let mut enter = None;
-    let row_at = |y: f32| -> u32 { layout.iter().position(|(top, h)| y < top + h).map_or(rows, |r| r as u32) };
     let out = widgets::region(ui, lanes, |ui| {
         egui::ScrollArea::horizontal().id_salt("timeline").show(ui, |ui| {
             let size = vec2(beats as f32 * px, height);
             let (rect, bg) = ui.allocate_exact_size(size, Sense::click());
             let p = ui.painter().clone();
             grid_lines(&p, rect, &tempo, px, beats);
+            let at_x = |x: f32| snap(grid, &tempo, f64::from((x - rect.left()) / px));
             let ruler = Rect::from_min_size(rect.min, vec2(rect.width(), RULER));
             let ruler_resp = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click());
+            let hover = ruler_resp.hover_pos().map(|pos| at_x(pos.x));
             if ruler_resp.clicked()
                 && let Some(pos) = ruler_resp.interact_pointer_pos()
             {
-                seek = Some(((pos.x - rect.left()) / px).max(0.0) as f64);
+                seek = Some(at_x(pos.x));
             }
+            ruler_resp.on_hover_cursor(egui::CursorIcon::Crosshair);
             for (i, b) in tl.blocks.iter().enumerate() {
+                let b = shown.blocks.get(i).unwrap_or(b);
                 let Some(&(ry, rh)) = layout.get(b.row as usize) else { continue };
-                let top = rect.top() + ry;
-                let x = rect.left() + b.at as f32 * px;
+                // Blocks glide to a new row; the one being dragged follows the pointer.
+                let held = v.drag.as_ref().is_some_and(|d| d.index == i);
+                let id = egui::Id::unique(("block_y", song_name, &scene, i));
+                let top = rect.top() + ui.ctx().animate_value_with_time(id, ry, if held { 0.0 } else { 0.15 });
                 let selected = app.ui.block == Some(i);
-                let instant = matches!(b.kind, BlockKind::Preset(_) | BlockKind::Tempo(_));
-                let r = if instant {
-                    let w = theme::galley(&p, &flag_text(&b.kind), 12.0, 600.0, 240.0).size().x + 36.0;
-                    Rect::from_min_size(pos2(x, top + 6.0), vec2(w, 26.0))
-                } else {
-                    let w = (song.block_len(b) as f32 * px - 2.0).max(14.0);
-                    Rect::from_min_size(pos2(x + 1.0, top + 6.0), vec2(w, rh - 12.0))
-                };
-                if instant {
+                let r = block_rect(&p, b, &song, rect.left(), top, rh, px);
+                if is_flag(&b.kind) {
                     flag(&p, r, top + rh - 6.0, &b.kind, selected);
                 } else {
                     block_body(&p, ui.clip_rect(), r, b, selected, app, v, &song, px);
@@ -521,77 +689,82 @@ fn lanes(ui: &mut Ui, app: &mut App, v: &mut View, song_name: &str) {
                 {
                     enter = Some(s.clone());
                 }
-                if resp.drag_started() {
-                    let resize = resizable && resp.interact_pointer_pos().is_some_and(at_edge);
-                    v.drag =
-                        Some(BlockDrag { index: i, at: b.at, row: b.row, len: b.len, resize, delta: egui::Vec2::ZERO });
+                if resp.drag_started()
+                    && let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
+                {
+                    let resize = resizable && at_edge(origin);
+                    v.drag = Some(BlockDrag { index: i, at: b.at, len: b.len, resize, origin });
                     app.ui.block = Some(i);
                 }
-                if resp.dragged()
-                    && let Some(d) = v.drag.as_mut().filter(|d| d.index == i)
-                {
-                    d.delta += resp.drag_delta();
-                    let mut nb = b.clone();
-                    if d.resize {
-                        nb.len = (snap(grid, &tempo, d.at + d.len + f64::from(d.delta.x / px)) - d.at).max(0.25);
-                    } else {
-                        nb.at = snap(grid, &tempo, d.at + f64::from(d.delta.x / px));
-                        let start = layout.get(d.row as usize).map_or(0.0, |(y, h)| y + h / 2.0);
-                        nb.row = row_at(start + d.delta.y).min(63);
-                    }
-                    if nb != *b {
-                        action = Some((i, nb));
-                    }
-                }
                 if resp.drag_stopped() {
-                    v.drag = None;
+                    stopped = Some(i);
+                }
+            }
+            if let Some((None, g)) = &moving
+                && let Some(&(ry, rh)) = layout.get(g.row as usize)
+            {
+                let mut gp = p.clone();
+                gp.multiply_opacity(0.5);
+                let top = rect.top() + ry;
+                let r = block_rect(&gp, g, &song, rect.left(), top, rh, px);
+                if is_flag(&g.kind) {
+                    flag(&gp, r, top + rh - 6.0, &g.kind, false);
+                } else {
+                    block_body(&gp, ui.clip_rect(), r, g, false, app, v, &song, px);
                 }
             }
             if let Some(pos) = bg.interact_pointer_pos().filter(|_| bg.clicked()) {
                 app.ui.block = None;
                 if pos.y < rect.top() + RULER {
-                    seek = Some(((pos.x - rect.left()) / px) as f64);
+                    seek = Some(at_x(pos.x));
                 }
             }
-            if let Some(drag) = bg.dnd_release_payload::<Drag>()
-                && let Some(pos) = ui.ctx().pointer_interact_pos()
-            {
-                let beat = snap(grid, &tempo, f64::from((pos.x - rect.left()) / px));
-                dropped = Some(((*drag).clone(), beat, row_at(pos.y - rect.top()).min(63)));
+            // Where Play starts, as an outline under the playhead.
+            if let Some(s) = start {
+                let x = rect.left() + s as f32 * px;
+                let tri =
+                    vec![pos2(x - 5.5, rect.top() + 1.0), pos2(x + 5.5, rect.top() + 1.0), pos2(x, rect.top() + 9.5)];
+                p.add(Shape::closed_line(tri, Stroke::new(1.5, theme::ACCENT)));
             }
             let x = rect.left() + playhead as f32 * px;
             p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, theme::ACCENT));
             let tri = vec![pos2(x - 6.0, rect.top()), pos2(x + 6.0, rect.top()), pos2(x, rect.top() + 10.0)];
             p.add(Shape::convex_polygon(tri, theme::ACCENT, Stroke::NONE));
+            if let Some(h) = hover {
+                let x = rect.left() + h as f32 * px;
+                widgets::cursor(&p, x, rect.top(), rect.bottom(), &position(&tempo, h, grid), ui.clip_rect());
+            }
         })
     });
-    // Below the rows: a new row.
-    let zone =
-        Rect::from_min_max(pos2(lanes.left(), lanes.bottom() + 7.0), pos2(lanes.right() - 8.0, area.bottom() - 8.0));
-    let resp = widgets::region(ui, zone, |ui| {
-        widgets::drop_zone(ui, zone.size(), "Drop a clip, patch or scene here to start a new row")
-    });
-    if let Some(drag) = resp.dnd_release_payload::<Drag>()
-        && let Some(pos) = ui.ctx().pointer_interact_pos()
-    {
-        let beat = snap(grid, &tempo, f64::from((pos.x - lanes.left() + out.state.clamped_offset().x) / px));
-        dropped = Some(((*drag).clone(), beat, rows));
+    v.scroll = out.state.clamped_offset().x;
+    match moving {
+        Some((None, g))
+            if ui.input(|i| i.pointer.any_released())
+                && egui::DragAndDrop::take_payload::<Drag>(ui.ctx()).is_some() =>
+        {
+            let rows: Vec<u32> = shown.blocks.iter().map(|b| b.row).collect();
+            drop(app, song_name, g, &rows);
+        }
+        Some((Some(i), _)) if stopped == Some(i) => {
+            v.drag = None;
+            if shown.blocks != tl.blocks
+                && let Some(t) = timeline_mut(app, song_name)
+            {
+                t.blocks = shown.blocks;
+                app.commit("Move block");
+            }
+        }
+        _ => {}
     }
-    if let Some((i, nb)) = action
-        && let Some(t) = timeline_mut(app, song_name)
-        && let Some(b) = t.blocks.get_mut(i)
-    {
-        *b = nb;
-        app.commit("Move block");
+    if stopped.is_some() {
+        v.drag = None;
     }
     if let Some(beat) = seek {
         app.engine.seek(beat);
+        v.start = beat;
     }
     if let Some(s) = enter {
         app.cue(Some(song_name), Some(&s));
-    }
-    if let Some((drag, beat, row)) = dropped {
-        drop(app, song_name, drag, beat, row, &tempo);
     }
     let delete = ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
         && !ui.ctx().egui_wants_keyboard_input();
@@ -743,23 +916,16 @@ pub(crate) fn preview(p: &Painter, r: Rect, t: &Timeline, song: &Song, px: f32) 
     }
 }
 
-/// A browser item dropped on the timeline.
-fn drop(app: &mut App, song: &str, drag: Drag, beat: f64, row: u32, tempo: &TempoMap) {
-    let kind = match drag {
-        Drag::Preset(name) => (BlockKind::Preset(PresetBlock { name, ..Default::default() }), 0.0),
-        Drag::Scene(name) => (BlockKind::Scene(name), 0.0),
+/// The block a browser item makes. Clips keep the path they were dragged from.
+fn new_block(app: &mut App, drag: &Drag, row: u32, at: f64, tempo: &TempoMap) -> Option<Block> {
+    let (kind, len) = match drag {
+        Drag::Preset(name) => (BlockKind::Preset(PresetBlock { name: name.clone(), ..Default::default() }), 0.0),
+        Drag::Scene(name) => (BlockKind::Scene(name.clone()), 0.0),
         Drag::Clip(path) => {
-            let rel = match import_clip(app, &path) {
-                Ok(r) => r,
-                Err(e) => {
-                    app.message = Some(e);
-                    return;
-                }
-            };
-            let full = app.project.root.join(&rel);
-            if backline_app::is_midi(&rel) {
+            let full = app.project.root.join(path);
+            if backline_app::is_midi(path) {
                 let beats = app.engine.midi_clip(&full).map_or(4.0, |c| c.beats);
-                let bar = bar_len(tempo.sig_at(beat));
+                let bar = bar_len(tempo.sig_at(at));
                 let player = app
                     .project
                     .midi_players
@@ -767,17 +933,35 @@ fn drop(app: &mut App, song: &str, drag: Drag, beat: f64, row: u32, tempo: &Temp
                     .find(|(_, m)| m.instrument.is_some())
                     .map_or_else(|| backline_model::DEFAULT.to_string(), |(n, _)| n.clone());
                 (
-                    BlockKind::Midi(MidiBlock { file: rel, player, ..Default::default() }),
+                    BlockKind::Midi(MidiBlock { file: path.clone(), player, ..Default::default() }),
                     ((beats / bar).ceil().max(1.0)) * bar,
                 )
             } else {
                 let secs = app.engine.audio_clip(&full).map_or(4.0, |c| c.seconds());
-                (BlockKind::Audio(AudioBlock { file: rel, ..Default::default() }), secs * tempo.bpm_at(beat) / 60.0)
+                (
+                    BlockKind::Audio(AudioBlock { file: path.clone(), ..Default::default() }),
+                    secs * tempo.bpm_at(at) / 60.0,
+                )
             }
         }
-        Drag::Device(_) | Drag::Song(_) | Drag::Control(_) | Drag::Row(_) => return,
+        Drag::Device(_) | Drag::Song(_) | Drag::Control(_) | Drag::Row(_) => return None,
     };
-    insert(app, song, beat, row, kind.0, kind.1);
+    Some(Block { row, at, len, kind })
+}
+
+/// Puts a browser item down; `rows` moves other blocks out of its way. Clips from outside the
+/// project are copied in.
+fn drop(app: &mut App, song: &str, mut block: Block, rows: &[u32]) {
+    if let BlockKind::Audio(AudioBlock { file, .. }) | BlockKind::Midi(MidiBlock { file, .. }) = &mut block.kind {
+        match import_clip(app, file) {
+            Ok(rel) => *file = rel,
+            Err(e) => {
+                app.message = Some(e);
+                return;
+            }
+        }
+    }
+    insert(app, song, block, rows);
 }
 
 /// A clip path inside the project; files from elsewhere are copied into `clips/`.

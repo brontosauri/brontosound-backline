@@ -629,6 +629,18 @@ pub fn chip(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response 
     resp
 }
 
+/// The position under the pointer on a ruler: a line from `top` to `bottom` at `x`, named on a
+/// chip at the top that stays inside `within`.
+pub fn cursor(p: &Painter, x: f32, top: f32, bottom: f32, label: &str, within: Rect) {
+    p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(1.0, theme::TEXT));
+    let g = theme::galley(p, label, 11.0, 600.0, 300.0);
+    let w = g.size().x + 16.0;
+    let cx = x.clamp(within.left() + w / 2.0, (within.right() - w / 2.0).max(within.left() + w / 2.0));
+    let chip = Rect::from_center_size(pos2(cx, top + 9.0), vec2(w, 18.0));
+    p.rect_filled(chip, 6.0, theme::HOVER);
+    p.galley(chip.center() - g.size() / 2.0, g, theme::TEXT);
+}
+
 /// A chip for something that is not there yet: dashed.
 pub fn chip_dashed(ui: &mut Ui, text: &str) -> Response {
     let g = theme::galley(ui.painter(), text, 12.0, 600.0, 220.0);
