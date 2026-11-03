@@ -16,10 +16,12 @@ Subtractive Synth, Drum Synth and Sampler. Built-in MIDI effects: Transpose, Vel
 Arpeggiator. Audio effects come from Soundcraft (EQ, dynamics, reverbs, delays, modulation...).
 External plugins: CLAP, VST3, Audio Units.
 
-**Preset** (a *patch* in the app): a chain of devices with a volume, a mute, an output bus and
-controls. The first device decides what the preset takes: an instrument or MIDI effect makes a
-MIDI preset (a keyboard sound); an audio effect makes an audio preset (e.g. a vocal chain on a
-mic input).
+**Preset** (a *patch* in the app): a chain of devices with a volume, a mute and controls. The
+chain decides what it takes and gives: MIDI to audio (with an instrument: a keyboard sound), MIDI
+to MIDI (MIDI effects only, e.g. to play a hardware synth) or audio to audio (audio effects only,
+e.g. a vocal chain on a mic input). Patch changes in songs pick where it plays from and to.
+A device can only go where it gets what it takes; dropping an instrument on an instrument layers
+them.
 A chain slot can be:
 - a device;
 - a **rack**: layers that play in parallel. MIDI layers can have key ranges (a split);
@@ -47,7 +49,11 @@ audio with an instrument, a MIDI output bus without.
 
 **Song**: a timeline of **blocks** on free rows (rows only let blocks overlap). Time is in beats
 (quarter notes). Blocks:
-- **Preset** (*patch change*): instant. Switches what one input bus plays; other inputs keep theirs.
+- **Preset** (*patch change*): instant. Switches what one input bus plays, and sends it to an
+  output bus (a MIDI output bus for a preset that ends in MIDI); other inputs keep theirs. Each
+  input plays its own copy of the preset: two keyboards on the same preset share no notes, knobs
+  or outputs, and a keyboard's knobs move only its own copy. Every patch change puts the knobs
+  back at the preset's saved values.
 - **Audio clip**, **MIDI clip**: a file played through a player; can loop.
 - **Tempo**: bpm and time signature. One point is an instant change; more points move the tempo
   along a curve. 120 bpm 4/4 by default.

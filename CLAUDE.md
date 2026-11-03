@@ -11,6 +11,11 @@ once, then stop — no restating the task back, no summarising what the diff alr
 no caveats nobody asked for. This applies to chat replies, commit messages, docs and this
 file.
 
+**Make complicated things simple, never simple things complicated.** There is no merit in
+making a simple concept sound hard; that is what consultants without real skills do, and
+everybody rightly hates it. Be an engineer: straightforward, simple, on point. Pick examples and
+names that can't be confused with each other.
+
 In-depth explanation goes in [docs/](docs/), not in README or chat — and short there too.
 
 Communication is short and explicit: no consultant or tech-bro slang; define the concepts you

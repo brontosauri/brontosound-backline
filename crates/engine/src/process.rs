@@ -15,6 +15,8 @@ use std::sync::mpsc::{Receiver, SyncSender};
 /// Most instances (presets and players) a project can load.
 pub(crate) const MAX_INSTANCES: usize = 1024;
 const MAX_SLOTS: usize = 64;
+/// Most audio channels one output bus can have.
+const MAX_OUT: usize = 8;
 /// Blocks an instance keeps processing after it went quiet (reverb tails).
 const TAIL_BLOCKS: u32 = 1000;
 /// Beats closer than this are the same point.
@@ -104,13 +106,42 @@ pub enum Event {
     Ended,
 }
 
+/// Where an instance's sound goes: audio channels, or a MIDI port for chains that end in MIDI.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct Route {
+    channels: [u16; MAX_OUT],
+    len: usize,
+    pub(crate) midi_out: Option<usize>,
+}
+
+impl Route {
+    pub(crate) fn audio(channels: impl IntoIterator<Item = u16>) -> Self {
+        let mut r = Route::default();
+        for (slot, c) in r.channels.iter_mut().zip(channels) {
+            *slot = c;
+            r.len += 1;
+        }
+        r
+    }
+
+    pub(crate) fn midi(port: usize) -> Self {
+        Route { midi_out: Some(port), ..Default::default() }
+    }
+
+    fn channels(&self) -> &[u16] {
+        self.channels.get(..self.len).unwrap_or_default()
+    }
+}
+
 pub(crate) struct Instance {
     pub(crate) chain: Chain,
     pub(crate) midi_in: bool,
-    /// MIDI output port, for chains that end in MIDI.
-    pub(crate) midi_out: Option<usize>,
+    /// The chain ends in MIDI: it plays to `route.midi_out`.
+    pub(crate) midi_out: bool,
     pub(crate) gain: f32,
-    pub(crate) outputs: Vec<u16>,
+    pub(crate) route: Route,
+    /// A preset block chose `route`; a rebuilt instance keeps it.
+    routed: bool,
     pub(crate) controls: Vec<ControlRt>,
     pub(crate) meter: Arc<AtomicU32>,
     pub(crate) buf: Vec<Vec<f32>>,
@@ -119,13 +150,14 @@ pub(crate) struct Instance {
 }
 
 impl Instance {
-    pub(crate) fn new(chain: Chain, midi_in: bool, meter: Arc<AtomicU32>) -> Self {
+    pub(crate) fn new(chain: Chain, midi_in: bool, midi_out: bool, route: Route, meter: Arc<AtomicU32>) -> Self {
         Self {
             chain,
             midi_in,
-            midi_out: None,
+            midi_out,
             gain: 1.0,
-            outputs: vec![0, 1],
+            route,
+            routed: false,
             controls: Vec::new(),
             meter,
             buf: buffer(),
@@ -147,12 +179,15 @@ pub(crate) struct ControlRt {
     pub(crate) targets: Vec<TargetRt>,
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct TargetRt {
     pub(crate) device: usize,
     pub(crate) param: &'static str,
     pub(crate) min: f32,
     pub(crate) max: f32,
     pub(crate) curve: Curve,
+    /// The preset's own value, restored by each preset block.
+    pub(crate) saved: f32,
 }
 
 fn matches(ctl: &MidiCtl, msg: [u8; 3]) -> bool {
@@ -190,7 +225,7 @@ pub(crate) struct Item {
 }
 
 pub(crate) enum ItemKind {
-    Preset { bus: usize, channel: Option<u8>, inst: usize },
+    Preset { bus: usize, channel: Option<u8>, inst: usize, route: Route },
     Audio { clip: Arc<AudioClip>, inst: usize, gain: f32, looped: bool },
     Midi { clip: Arc<MidiClip>, inst: usize, transpose: i8, loop_len: Option<f64> },
 }
@@ -227,11 +262,6 @@ pub(crate) enum Msg {
     Seek(f64),
     /// Seek to `.0` when the playhead reaches `.1`; `None` cancels.
     Jump(Option<(f64, f64)>),
-    Slot {
-        bus: usize,
-        channel: Option<u8>,
-        inst: Option<usize>,
-    },
     Audition(Option<usize>),
     Midi {
         inst: usize,
@@ -321,8 +351,15 @@ impl Process {
     fn drain(&mut self) {
         while let Ok(msg) = self.ports.msgs.try_recv() {
             match msg {
-                Msg::Instance(i, new) => {
+                Msg::Instance(i, mut new) => {
                     if let Some(slot) = self.instances.get_mut(i) {
+                        if let (Some(old), Some(new)) = (slot.as_deref(), new.as_deref_mut())
+                            && old.routed
+                            && old.midi_out == new.midi_out
+                        {
+                            new.route = old.route;
+                            new.routed = true;
+                        }
                         let old = std::mem::replace(slot, new);
                         if let Some(old) = old {
                             self.trash(Garbage::Instance(old));
@@ -368,7 +405,6 @@ impl Process {
                     self.seek(beat);
                 }
                 Msg::Jump(j) => self.jump = j,
-                Msg::Slot { bus, channel, inst } => self.set_slot(bus, channel, inst),
                 Msg::Audition(i) => self.audition = i,
                 Msg::Midi { inst, msg } => {
                     if let Some(x) = self.inst(inst) {
@@ -384,10 +420,20 @@ impl Process {
         }
     }
 
-    fn set_slot(&mut self, bus: usize, channel: Option<u8>, inst: Option<usize>) {
+    /// Makes `inst` play from `bus` (and `channel`) to `route`, its controls back at the
+    /// preset's values.
+    fn set_slot(&mut self, bus: usize, channel: Option<u8>, inst: usize, route: Route) {
+        if let Some(x) = self.inst(inst) {
+            x.route = route;
+            x.routed = true;
+            let Instance { controls, chain, .. } = x;
+            for t in controls.iter().flat_map(|c| &c.targets) {
+                chain.set_param(t.device, t.param, t.saved);
+            }
+        }
         let pos = self.slots.iter().position(|s| s.bus == bus && s.channel == channel);
         let old = pos.and_then(|p| self.slots.get(p)).map(|s| s.inst);
-        if old == inst {
+        if old == Some(inst) {
             return;
         }
         if let Some(o) = old
@@ -395,17 +441,17 @@ impl Process {
         {
             x.chain.notes_off();
         }
-        match (pos, inst) {
-            (Some(p), Some(i)) => {
-                if let Some(s) = self.slots.get_mut(p) {
-                    s.inst = i;
-                }
-            }
-            (Some(p), None) => _ = self.slots.swap_remove(p),
-            (None, Some(i)) if self.slots.len() < MAX_SLOTS => self.slots.push(Slot { bus, channel, inst: i }),
-            _ => {}
+        if let Some(s) = pos.and_then(|p| self.slots.get_mut(p)) {
+            s.inst = inst;
+        } else if self.slots.len() < MAX_SLOTS {
+            self.slots.push(Slot { bus, channel, inst });
         }
-        self.event(Event::Slot { bus, inst });
+        self.event(Event::Slot { bus, inst: Some(inst) });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn param(&mut self, inst: usize, device: usize, id: &str) -> Option<f32> {
+        self.inst(inst)?.chain.param(device, id)
     }
 
     /// Moves the playhead; presets set before it take effect.
@@ -415,8 +461,8 @@ impl Process {
         let Some(song) = self.song.take() else { return };
         let now = self.beat;
         for it in song.items.iter().take_while(|it| it.at <= now) {
-            if let ItemKind::Preset { bus, channel, inst } = it.kind {
-                self.set_slot(bus, channel, Some(inst));
+            if let ItemKind::Preset { bus, channel, inst, route } = it.kind {
+                self.set_slot(bus, channel, inst, route);
             }
         }
         self.song = Some(song);
@@ -459,11 +505,16 @@ impl Process {
             }
             return;
         }
-        // Surface controls of the presets that are playing live.
+        // Surface controls of the presets that are playing live, each only from its own input.
         let mut consumed = false;
+        let ch = msg[0] & 15;
         let live: [Option<usize>; MAX_SLOTS] = std::array::from_fn(|k| match self.audition {
             Some(a) => (k == 0).then_some(a),
-            None => self.slots.get(k).map(|s| s.inst),
+            None => self
+                .slots
+                .get(k)
+                .filter(|s| self.routing.hears(port, s.bus, ch) && s.channel.is_none_or(|c| c == ch + 1))
+                .map(|s| s.inst),
         });
         for i in live.iter().flatten().copied() {
             let Some(x) = self.instances.get_mut(i).and_then(|o| o.as_deref_mut()) else { continue };
@@ -490,7 +541,6 @@ impl Process {
             }
             return;
         }
-        let ch = msg[0] & 15;
         for k in 0..self.slots.len() {
             let Some(s) = self.slots.get(k).copied() else { break };
             if self.routing.hears(port, s.bus, ch)
@@ -511,9 +561,9 @@ impl Process {
         for it in song.items.iter().take_while(|it| it.at < b1) {
             let end = it.at + it.len;
             match &it.kind {
-                ItemKind::Preset { bus, channel, inst } => {
+                ItemKind::Preset { bus, channel, inst, route } => {
                     if it.at >= b0 {
-                        self.set_slot(*bus, *channel, Some(*inst));
+                        self.set_slot(*bus, *channel, *inst, *route);
                     }
                 }
                 ItemKind::Audio { clip, inst, gain, looped } => {
@@ -659,15 +709,18 @@ impl Process {
             x.idle = x.idle.saturating_add(1);
             sort_events(&mut x.events);
             x.chain.process(&mut x.buf, frames, &mut x.events, &t);
-            if let Some(port) = x.midi_out {
-                for e in &x.events {
-                    let _ = self.ports.midi_out.try_send((port, e.msg));
+            if x.midi_out {
+                if let Some(port) = x.route.midi_out {
+                    for e in &x.events {
+                        let _ = self.ports.midi_out.try_send((port, e.msg));
+                    }
                 }
                 continue;
             }
             let mut peak = 0.0f32;
-            let n = x.outputs.len();
-            for (k, out) in x.outputs.iter().enumerate() {
+            let outs = x.route.channels();
+            let n = outs.len();
+            for (k, out) in outs.iter().enumerate() {
                 let Some(dst) = self.mix.get_mut(usize::from(*out)) else { continue };
                 for f in 0..frames {
                     let l = x.buf.first().and_then(|c| c.get(f)).copied().unwrap_or(0.0);

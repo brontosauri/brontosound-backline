@@ -180,11 +180,16 @@ fn editor(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
             });
         }
         let mut out = Out::default();
+        let drag = egui::DragAndDrop::payload::<Drag>(ui.ctx());
+        let fits = app
+            .project
+            .presets
+            .get(name)
+            .map_or_else(chain::Fits::default, |p| chain::Fits::new(&app.project, name, &p.chain, drag.as_deref()));
         if let Some(p) = app.project.presets.get_mut(name) {
             let featured: Vec<(String, String)> =
                 p.controls.iter().flat_map(|c| c.targets.iter().map(|t| (t.device.clone(), t.param.clone()))).collect();
-            let output = p.output.clone();
-            chain::row(ui, &mut p.chain, &mut app.ui.device, &mut out, &output, &featured);
+            chain::row(ui, &mut p.chain, &mut app.ui.device, &mut out, &fits, &featured);
             if let Some(id) = app.ui.device.clone() {
                 let Preset { chain, controls, .. } = p;
                 let mut ids = chain::slot_ids(chain);
@@ -236,52 +241,24 @@ fn header(ui: &mut Ui, app: &mut App, name: &str) {
             ui.spacing_mut().item_spacing.x = 8.0;
             let mut act = None;
             widgets::more(ui, "More patch actions", |ui| {
-                if widgets::action(ui, Icon::Keyboard, "Add layers (a keyboard split)").clicked() {
+                if widgets::action(ui, Icon::Plus, "Duplicate patch").clicked() {
                     act = Some(0);
                 }
-                if widgets::action(ui, Icon::Plus, "Duplicate patch").clicked() {
+                if widgets::danger(ui, Icon::Trash, "Delete patch").clicked() {
                     act = Some(1);
                 }
-                if widgets::danger(ui, Icon::Trash, "Delete patch").clicked() {
-                    act = Some(2);
-                }
             });
-            let mut outputs: Vec<String> = app.settings.outputs.iter().map(|b| b.name.clone()).collect();
-            outputs.extend(app.settings.midi_outputs.iter().map(|b| b.name.clone()));
             let Some(p) = app.project.presets.get_mut(name) else { return };
-            let mut changed = widgets::combo(ui, "patch_output", &mut p.output, &outputs, 128.0);
-            widgets::label(ui, "Output");
+            let mut changed = false;
             match act {
                 Some(0) => {
-                    let id = p.new_slot_id("layers");
-                    p.chain.insert(
-                        0,
-                        backline_model::Slot {
-                            id: id.clone(),
-                            bypass: false,
-                            kind: SlotKind::Layers {
-                                layers: vec![
-                                    backline_model::Layer { name: "Low".into(), keys: [0, 59], ..Default::default() },
-                                    backline_model::Layer {
-                                        name: "High".into(),
-                                        keys: [60, 127],
-                                        ..Default::default()
-                                    },
-                                ],
-                            },
-                        },
-                    );
-                    app.ui.device = Some(id);
-                    changed = true;
-                }
-                Some(1) => {
                     let copy = p.clone();
                     let new = unique_name(name, |n| app.project.presets.contains_key(n));
                     app.project.presets.insert(new.clone(), copy);
                     app.ui.preset = Some(new);
                     changed = true;
                 }
-                Some(2) => {
+                Some(1) => {
                     app.project.presets.remove(name);
                     app.ui.preset = app.project.presets.keys().next().cloned();
                     app.ui.device = None;

@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::chain::Chain;
-use backline_model::TempoMap;
+use backline_model::{Curve, TempoMap};
 use std::sync::mpsc::Receiver;
 
 struct Harness {
@@ -39,14 +39,23 @@ fn piano() -> Box<Instance> {
         bypass: false,
     })];
     let chain = instantiate(&nodes, 48_000.0, &mut Vec::new()).unwrap();
-    Box::new(Instance::new(chain, true, Arc::default()))
+    Box::new(Instance::new(chain, true, false, Route::audio([0, 1]), Arc::default()))
 }
 
 /// An instance with no devices that sends its MIDI to output port 0.
 fn midi_thru() -> Box<Instance> {
-    let mut i = Instance::new(Chain::default(), true, Arc::default());
-    i.midi_out = Some(0);
-    Box::new(i)
+    Box::new(Instance::new(Chain::default(), true, true, Route::midi(0), Arc::default()))
+}
+
+/// A preset block at `at` that plays `inst` from `bus` to outputs 1+2.
+fn preset_item(at: f64, bus: usize, inst: usize) -> Item {
+    Item { at, len: 0.0, kind: ItemKind::Preset { bus, channel: None, inst, route: Route::audio([0, 1]) } }
+}
+
+/// Plays a song of `items` from the start (stopped).
+fn song(h: &mut Harness, items: Vec<Item>) {
+    h.tx.send(Msg::Song(Some(Box::new(SongRt { tempo: TempoMap::default(), items, len: 16.0 })))).unwrap();
+    h.tx.send(Msg::Seek(0.0)).unwrap();
 }
 
 fn render(h: &mut Harness, frames: usize) -> f32 {
@@ -59,7 +68,7 @@ fn render(h: &mut Harness, frames: usize) -> f32 {
 fn live_midi_reaches_the_slot_preset() {
     let mut h = harness();
     h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
-    h.tx.send(Msg::Slot { bus: 0, channel: None, inst: Some(0) }).unwrap();
+    song(&mut h, vec![preset_item(0.0, 0, 0)]);
     assert_eq!(render(&mut h, 512), 0.0);
     h.midi_in.send((0, [0x90, 60, 100])).unwrap();
     let peak = (0..10).map(|_| render(&mut h, 512)).fold(0.0, f32::max);
@@ -82,7 +91,7 @@ fn preset_blocks_switch_inputs_on_time() {
     let mut h = harness();
     h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
     h.tx.send(Msg::Instance(1, Some(piano()))).unwrap();
-    let preset = |at: f64, inst| Item { at, len: 0.0, kind: ItemKind::Preset { bus: 0, channel: None, inst } };
+    let preset = |at: f64, inst| preset_item(at, 0, inst);
     let song = SongRt { tempo: TempoMap::default(), items: vec![preset(0.0, 0), preset(4.0, 1)], len: 8.0 };
     h.tx.send(Msg::Song(Some(Box::new(song)))).unwrap();
     h.tx.send(Msg::Seek(0.0)).unwrap();
@@ -110,7 +119,7 @@ fn waiting_jumps_land_on_the_beat() {
     let mut h = harness();
     h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
     h.tx.send(Msg::Instance(1, Some(piano()))).unwrap();
-    let preset = |at: f64, inst| Item { at, len: 0.0, kind: ItemKind::Preset { bus: 0, channel: None, inst } };
+    let preset = |at: f64, inst| preset_item(at, 0, inst);
     let song = SongRt { tempo: TempoMap::default(), items: vec![preset(0.0, 0), preset(16.0, 1)], len: 32.0 };
     h.tx.send(Msg::Song(Some(Box::new(song)))).unwrap();
     h.tx.send(Msg::Play).unwrap();
@@ -147,18 +156,88 @@ fn looped_midi_clips_repeat() {
     assert!(ons.iter().all(|(_, m)| m[1] == 48));
 }
 
+fn cutoff_control(ports: &[usize]) -> ControlRt {
+    let target = TargetRt { device: 0, param: "brightness", min: 0.0, max: 100.0, curve: Curve::Linear, saved: 50.0 };
+    let sources = ports.iter().map(|p| (*p, MidiCtl { channel: 1, number: 74, note: false })).collect();
+    ControlRt { sources, targets: vec![target] }
+}
+
 #[test]
 fn surface_controls_drive_params() {
     let mut h = harness();
     h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
-    h.tx.send(Msg::Slot { bus: 0, channel: None, inst: Some(0) }).unwrap();
-    let control = ControlRt {
-        sources: vec![(0, MidiCtl { channel: 1, number: 74, note: false })],
-        targets: vec![TargetRt { device: 0, param: "brightness", min: 0.0, max: 100.0, curve: Curve::Linear }],
-    };
-    h.tx.send(Msg::Controls(0, vec![control])).unwrap();
+    h.tx.send(Msg::Controls(0, vec![cutoff_control(&[0])])).unwrap();
+    song(&mut h, vec![preset_item(0.0, 0, 0)]);
     render(&mut h, 64);
     h.midi_in.send((0, [0xB0, 74, 127])).unwrap();
     render(&mut h, 64);
     assert!(h.events.try_iter().any(|e| e == Event::Control { inst: 0, control: 0, value: 1.0 }));
+}
+
+#[test]
+fn knobs_move_their_inputs_copy_until_its_next_preset_block() {
+    let mut h = harness();
+    // Port 0 plays bus 1, port 1 plays bus 2; each bus has its own copy of the same preset.
+    let routing = Routing { hears: vec![vec![0, 0xFFFF, 0], vec![0, 0, 0xFFFF]], ..Default::default() };
+    h.tx.send(Msg::Routing(Box::new(routing))).unwrap();
+    for i in 0..2 {
+        h.tx.send(Msg::Instance(i, Some(piano()))).unwrap();
+        h.tx.send(Msg::Controls(i, vec![cutoff_control(&[0, 1])])).unwrap();
+    }
+    song(&mut h, vec![preset_item(0.0, 1, 0), preset_item(0.0, 2, 1), preset_item(4.0, 1, 0)]);
+    h.tx.send(Msg::Play).unwrap();
+    render(&mut h, 512);
+    assert_eq!((h.p.param(0, 0, "brightness"), h.p.param(1, 0, "brightness")), (Some(50.0), Some(50.0)));
+    h.midi_in.send((1, [0xB0, 74, 127])).unwrap();
+    h.midi_in.send((0, [0xB0, 74, 0])).unwrap();
+    render(&mut h, 512);
+    assert_eq!((h.p.param(0, 0, "brightness"), h.p.param(1, 0, "brightness")), (Some(0.0), Some(100.0)));
+    // The preset block at beat 4 resets bus 1's copy; bus 2's keeps its knob.
+    for _ in 0..(96_000 / 512) {
+        render(&mut h, 512);
+    }
+    assert_eq!((h.p.param(0, 0, "brightness"), h.p.param(1, 0, "brightness")), (Some(50.0), Some(100.0)));
+}
+
+/// Peak of each output channel.
+fn peaks(h: &mut Harness, channels: usize, blocks: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; channels];
+    let mut buf = vec![0.0f32; 512 * channels];
+    for _ in 0..blocks {
+        h.p.render(&mut buf, channels);
+        for frame in buf.chunks(channels) {
+            for (o, s) in out.iter_mut().zip(frame) {
+                *o = o.max(s.abs());
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn preset_blocks_route_their_preset() {
+    let mut h = harness();
+    h.p.configure(48_000.0, 4, None);
+    h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
+    h.tx.send(Msg::Instance(1, Some(midi_thru()))).unwrap();
+    let item =
+        |at: f64, inst, route| Item { at, len: 0.0, kind: ItemKind::Preset { bus: 0, channel: None, inst, route } };
+    let items = vec![item(0.0, 0, Route::audio([2, 3])), item(4.0, 1, Route::midi(5))];
+    h.tx.send(Msg::Song(Some(Box::new(SongRt { tempo: TempoMap::default(), items, len: 8.0 })))).unwrap();
+    h.tx.send(Msg::Seek(0.0)).unwrap();
+    render(&mut h, 64);
+    h.midi_in.send((0, [0x90, 60, 100])).unwrap();
+    let p = peaks(&mut h, 4, 10);
+    assert!(p[0] == 0.0 && p[1] == 0.0 && p[2] > 0.01, "{p:?}");
+    // A rebuilt instance keeps the block's route.
+    h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
+    h.midi_in.send((0, [0x90, 64, 100])).unwrap();
+    let p = peaks(&mut h, 4, 10);
+    assert!(p[0] == 0.0 && p[2] > 0.01, "{p:?}");
+    // The same input switches to a preset that ends in MIDI, played to its block's port.
+    h.tx.send(Msg::Seek(4.0)).unwrap();
+    render(&mut h, 64);
+    h.midi_in.send((0, [0x90, 62, 100])).unwrap();
+    render(&mut h, 64);
+    assert!(h.midi_out.try_iter().any(|m| m == (5, [0x90, 62, 100])));
 }

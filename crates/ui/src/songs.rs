@@ -670,7 +670,7 @@ fn lanes(ui: &mut Ui, app: &mut App, v: &mut View, song_name: &str) {
                 let selected = app.ui.block == Some(i);
                 let r = block_rect(&p, b, &song, rect.left(), top, rh, px);
                 if is_flag(&b.kind) {
-                    flag(&p, r, top + rh - 6.0, &b.kind, selected);
+                    flag(&p, r, top + rh - 6.0, &b.kind, look(app, &b.kind), selected);
                 } else {
                     block_body(&p, ui.clip_rect(), r, b, selected, app, v, &song, px);
                 }
@@ -708,7 +708,7 @@ fn lanes(ui: &mut Ui, app: &mut App, v: &mut View, song_name: &str) {
                 let top = rect.top() + ry;
                 let r = block_rect(&gp, g, &song, rect.left(), top, rh, px);
                 if is_flag(&g.kind) {
-                    flag(&gp, r, top + rh - 6.0, &g.kind, false);
+                    flag(&gp, r, top + rh - 6.0, &g.kind, look(app, &g.kind), false);
                 } else {
                     block_body(&gp, ui.clip_rect(), r, g, false, app, v, &song, px);
                 }
@@ -806,9 +806,16 @@ fn grid_lines(p: &Painter, rect: Rect, tempo: &TempoMap, px: f32, beats: f64) {
     }
 }
 
+/// A block's icon and colors; a patch change takes its patch's.
+fn look(app: &App, kind: &BlockKind) -> (Icon, theme::Signal) {
+    match kind {
+        BlockKind::Preset(p) => crate::chain::patch_look(&app.project, &p.name),
+        kind => (Icon::Tempo, theme::block(kind)),
+    }
+}
+
 /// A patch change or a tempo change: a flag on a pole.
-fn flag(p: &Painter, r: Rect, bottom: f32, kind: &BlockKind, selected: bool) {
-    let sig = theme::block(kind);
+fn flag(p: &Painter, r: Rect, bottom: f32, kind: &BlockKind, (icon, sig): (Icon, theme::Signal), selected: bool) {
     let pole = if selected { theme::ACCENT } else { sig.color };
     p.rect_filled(Rect::from_min_max(pos2(r.left(), r.top()), pos2(r.left() + 2.0, bottom)), 0.0, pole);
     let tab = Rect::from_min_max(pos2(r.left() + 2.0, r.top()), r.max);
@@ -817,7 +824,6 @@ fn flag(p: &Painter, r: Rect, bottom: f32, kind: &BlockKind, selected: bool) {
     if selected {
         p.rect_stroke(tab, round, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
     }
-    let icon = if matches!(kind, BlockKind::Tempo(_)) { Icon::Tempo } else { Icon::Keyboard };
     icons::paint(
         p,
         Rect::from_min_size(pos2(tab.left() + 7.0, tab.center().y - 6.5), Vec2::splat(13.0)),
@@ -919,7 +925,11 @@ pub(crate) fn preview(p: &Painter, r: Rect, t: &Timeline, song: &Song, px: f32) 
 /// The block a browser item makes. Clips keep the path they were dragged from.
 fn new_block(app: &mut App, drag: &Drag, row: u32, at: f64, tempo: &TempoMap) -> Option<Block> {
     let (kind, len) = match drag {
-        Drag::Preset(name) => (BlockKind::Preset(PresetBlock { name: name.clone(), ..Default::default() }), 0.0),
+        Drag::Preset(name) => {
+            let mut pb = PresetBlock { name: name.clone(), ..Default::default() };
+            blocks::fit(app, &mut pb);
+            (BlockKind::Preset(pb), 0.0)
+        }
         Drag::Scene(name) => (BlockKind::Scene(name.clone()), 0.0),
         Drag::Clip(path) => {
             let full = app.project.root.join(path);

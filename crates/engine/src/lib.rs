@@ -17,8 +17,8 @@ pub use process::{Action, Event, Shared};
 pub use rig::Flow;
 
 use backline_devices::PluginStateReader;
-use backline_model::{ALL_INPUTS, BlockKind, Curve, MidiCtl, Project, Settings, Slot, SlotKind, Song, flatten};
-use process::{ControlRt, Garbage, Instance, Item, ItemKind, Msg, Ports, Process, Routing, SongRt, TargetRt};
+use backline_model::{ALL_INPUTS, BlockKind, MidiCtl, Project, Settings, Slot, SlotKind, Song, flatten};
+use process::{ControlRt, Garbage, Instance, Item, ItemKind, Msg, Ports, Process, Route, Routing, SongRt, TargetRt};
 use rig::{Dev, Spec, db_gain, devices, instantiate, resolve, same_shape};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -30,10 +30,32 @@ pub fn chain_flow(project: &Project, slots: &[Slot]) -> Result<Flow, String> {
     resolve(project, "", slots, &mut Vec::new()).map(|r| r.1)
 }
 
+/// What `slot` takes and gives inside preset `owner`. Fails on an unknown device or a preset
+/// that contains `owner`.
+pub fn slot_flow(project: &Project, owner: &str, slot: &Slot) -> Result<Flow, String> {
+    resolve(project, "", std::slice::from_ref(slot), &mut vec![owner.to_string()]).map(|r| r.1)
+}
+
+/// What a preset takes and gives; `None` when it is empty or broken.
+pub fn preset_flow(project: &Project, name: &str) -> Flow {
+    let p = project.presets.get(name)?;
+    resolve(project, "", &p.chain, &mut vec![name.to_string()]).ok()?.1
+}
+
 /// Instance key of a preset, audio player or MIDI player.
 pub fn preset_key(name: &str) -> String {
     format!("preset/{name}")
 }
+
+/// Instance key of the copy of a preset that one input plays. Each input has its own copy:
+/// its own notes, knobs and output. Preset names have no `:`.
+fn copy_key(name: &str, input: &str, channel: Option<u8>) -> String {
+    match channel {
+        Some(c) => format!("preset/{name}:{input}:{c}"),
+        None => format!("preset/{name}:{input}"),
+    }
+}
+
 pub fn audio_player_key(name: &str) -> String {
     format!("audio/{name}")
 }
@@ -51,18 +73,23 @@ pub struct PortInfo {
 struct InstSpec {
     nodes: Vec<Spec>,
     midi_in: bool,
+    midi_out: bool,
     gain: f32,
-    outputs: Vec<u16>,
-    midi_out: Option<usize>,
+    route: Route,
 }
 
 struct Built {
     spec: InstSpec,
     handles: Vec<rig::Handles>,
     controls: Option<ControlsKey>,
+    /// A preset's copy for one input: its plugin windows and states are not the document's.
+    copy: bool,
 }
 
-type ControlsKey = Vec<(Vec<(usize, MidiCtl)>, Vec<(usize, &'static str, f32, f32, Curve)>)>;
+/// Song, scene, the song, generation, output routes: what the running song was built from.
+type SongKey = (String, Option<String>, Song, u64, Vec<Result<Route, String>>);
+
+type ControlsKey = Vec<(Vec<(usize, MidiCtl)>, Vec<TargetRt>)>;
 
 #[derive(Clone, PartialEq, Default)]
 struct RoutingKey {
@@ -88,7 +115,7 @@ pub struct Engine {
     meters: HashMap<usize, Arc<AtomicU32>>,
     routing: Option<RoutingKey>,
     bus_names: Vec<String>,
-    song: Option<(String, Option<String>, Song, u64)>,
+    song: Option<SongKey>,
     /// Build problems by instance key or `song`.
     errors: BTreeMap<String, String>,
     /// Bus index → instance playing on it.
@@ -216,13 +243,6 @@ impl Engine {
         }
     }
 
-    /// Makes a preset play on an input bus, as a preset block would.
-    pub fn set_live(&self, bus: &str, preset: Option<&str>) {
-        let Some(bus) = self.bus_names.iter().position(|b| b == bus) else { return };
-        let inst = preset.and_then(|p| self.keys.get(&preset_key(p)).copied());
-        self.send(Msg::Slot { bus, channel: None, inst });
-    }
-
     /// Plays a MIDI message into an instance (on-screen keyboard).
     pub fn midi(&self, key: &str, msg: [u8; 3]) {
         if let Some(&inst) = self.keys.get(key) {
@@ -247,11 +267,14 @@ impl Engine {
         self.keys.iter().find(|(_, i)| **i == inst).map(|(k, _)| k.as_str())
     }
 
-    /// Input bus → key of the instance playing on it.
+    /// Input bus → preset playing on it.
     pub fn live(&self) -> Vec<(String, String)> {
         self.slots
             .iter()
-            .filter_map(|(bus, inst)| Some((self.bus_names.get(*bus)?.clone(), self.key(*inst)?.to_string())))
+            .filter_map(|(bus, inst)| {
+                let name = self.key(*inst)?.strip_prefix("preset/")?.split(':').next()?;
+                Some((self.bus_names.get(*bus)?.clone(), name.to_string()))
+            })
             .collect()
     }
 
@@ -305,7 +328,7 @@ impl Engine {
     /// Parameter changes made in plugin windows: `(owner, slot, param, value)`.
     pub fn editor_changes(&mut self) -> Vec<(String, String, String, f32)> {
         let mut out = Vec::new();
-        for b in self.built.values_mut() {
+        for b in self.built.values_mut().filter(|b| !b.copy) {
             let devs: Vec<(String, String)> =
                 devices(&b.spec.nodes).iter().map(|d| (d.owner.clone(), d.slot.clone())).collect();
             for (h, (owner, slot)) in b.handles.iter_mut().zip(devs) {
@@ -320,7 +343,7 @@ impl Engine {
     /// External plugins' current states (base64): `(owner, slot, state)`.
     pub fn plugin_states(&mut self) -> Vec<(String, String, String)> {
         let mut out = Vec::new();
-        for b in self.built.values_mut() {
+        for b in self.built.values_mut().filter(|b| !b.copy) {
             let devs: Vec<(String, String)> =
                 devices(&b.spec.nodes).iter().map(|d| (d.owner.clone(), d.slot.clone())).collect();
             for (h, (owner, slot)) in b.handles.iter_mut().zip(devs) {
@@ -351,19 +374,35 @@ impl Engine {
     /// transport plays.
     pub fn sync(&mut self, project: &Project, settings: &Settings, song: Option<(&str, Option<&str>)>) {
         self.sync_routing(settings);
+        // Each preset once for its editor, and once per input its preset blocks play it from.
+        let mut copies = BTreeMap::<&str, Vec<String>>::new();
+        for song in project.songs.values() {
+            for t in std::iter::once(&song.main).chain(song.scenes.values()) {
+                for b in &t.blocks {
+                    if let BlockKind::Preset(pb) = &b.kind {
+                        let key = copy_key(&pb.name, &pb.input, pb.channel);
+                        let keys = copies.entry(pb.name.as_str()).or_default();
+                        if !keys.contains(&key) {
+                            keys.push(key);
+                        }
+                    }
+                }
+            }
+        }
         let mut wanted = Vec::new();
         for (name, p) in &project.presets {
-            let spec =
-                self.spec(project, settings, &preset_key(name), &p.chain, Some(name), p.volume_db, p.mute, &p.output);
-            wanted.push((preset_key(name), spec));
+            let spec = self.spec(project, settings, &preset_key(name), &p.chain, Some(name), p.volume_db, p.mute, None);
+            for key in copies.get(name.as_str()).into_iter().flatten() {
+                wanted.push((key.clone(), spec.clone(), true));
+            }
+            wanted.push((preset_key(name), spec, false));
         }
         for (name, p) in &project.audio_players {
             let key = audio_player_key(name);
-            let spec =
-                self.spec(project, settings, &key, &p.chain, None, p.volume_db, false, &p.output).and_then(|s| {
-                    if s.midi_in { Err("audio players take audio effects only".to_string()) } else { Ok(s) }
-                });
-            wanted.push((key, spec));
+            let spec = self
+                .spec(project, settings, &key, &p.chain, None, p.volume_db, false, Some(&p.output))
+                .and_then(|s| if s.midi_in { Err("audio players take audio effects only".to_string()) } else { Ok(s) });
+            wanted.push((key, spec, false));
         }
         for (name, p) in &project.midi_players {
             let key = midi_player_key(name);
@@ -377,12 +416,12 @@ impl Engine {
                 });
                 db += project.presets.get(inst).map_or(0.0, |x| x.volume_db);
             }
-            let spec = self.spec(project, settings, &key, &chain, None, db, false, &p.output);
-            wanted.push((key, spec));
+            let spec = self.spec(project, settings, &key, &chain, None, db, false, Some(&p.output));
+            wanted.push((key, spec, false));
         }
         let keep: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
-        for (key, spec) in wanted {
-            self.apply(&key, spec);
+        for (key, spec, copy) in wanted {
+            self.apply(&key, spec, copy);
         }
         let gone: Vec<(String, usize)> =
             self.keys.iter().filter(|(k, _)| !keep.contains(k)).map(|(k, i)| (k.clone(), *i)).collect();
@@ -395,11 +434,17 @@ impl Engine {
             self.generation += 1;
         }
         for (name, p) in &project.presets {
-            self.sync_controls(settings, &preset_key(name), p);
+            let owner = preset_key(name);
+            self.sync_controls(settings, &owner, &owner, p);
+            for key in copies.get(name.as_str()).into_iter().flatten() {
+                self.sync_controls(settings, key, &owner, p);
+            }
         }
-        self.sync_song(project, song);
+        self.sync_song(project, settings, song);
     }
 
+    /// `output` is a player's; a preset plays to Master or the first MIDI output until a
+    /// preset block routes it.
     #[allow(clippy::too_many_arguments)]
     fn spec(
         &self,
@@ -410,28 +455,57 @@ impl Engine {
         preset: Option<&str>,
         volume_db: f32,
         mute: bool,
-        output: &str,
+        output: Option<&str>,
     ) -> Result<InstSpec, String> {
         let mut stack: Vec<String> = preset.map(String::from).into_iter().collect();
         let (nodes, flow) = resolve(project, key, chain, &mut stack)?;
-        let (midi_in, ends_midi) = flow.unwrap_or((true, false));
-        let midi_out = if ends_midi {
+        let (midi_in, midi_out) = flow.unwrap_or((true, false));
+        let route = match output {
+            Some(o) => self.route(settings, o, midi_out)?,
+            None if midi_out => {
+                settings.midi_outputs.first().and_then(|o| self.route(settings, &o.name, true).ok()).unwrap_or_default()
+            }
+            None => self.route(settings, backline_model::MASTER, false)?,
+        };
+        Ok(InstSpec { nodes, midi_in, midi_out, gain: if mute { 0.0 } else { db_gain(volume_db) }, route })
+    }
+
+    /// The channels of audio bus `output` (Master when it is missing), or the port of MIDI
+    /// output bus `output`.
+    fn route(&self, settings: &Settings, output: &str, midi: bool) -> Result<Route, String> {
+        if midi {
             let port = settings
                 .midi_output(output)
                 .map(|o| o.port.clone())
                 .ok_or_else(|| format!("no MIDI output bus `{output}`"))?;
-            Some(self.midi.output_index(&port).ok_or_else(|| format!("MIDI port `{port}` is not connected"))?)
-        } else {
-            None
-        };
+            let i = self.midi.output_index(&port).ok_or_else(|| format!("MIDI port `{port}` is not connected"))?;
+            return Ok(Route::midi(i));
+        }
         let bus = settings.output(output).or_else(|| settings.output(backline_model::MASTER));
         let max = self.status.outputs.max(2);
-        let outputs =
-            bus.map_or(vec![0, 1], |b| b.channels.iter().copied().filter(|c| usize::from(*c) < max).collect());
-        Ok(InstSpec { nodes, midi_in, gain: if mute { 0.0 } else { db_gain(volume_db) }, outputs, midi_out })
+        Ok(bus.map_or(Route::audio([0, 1]), |b| {
+            Route::audio(b.channels.iter().copied().filter(|c| usize::from(*c) < max))
+        }))
     }
 
-    fn apply(&mut self, key: &str, spec: Result<InstSpec, String>) {
+    fn apply(&mut self, key: &str, spec: Result<InstSpec, String>, copy: bool) {
+        let flow = |e: &Self, i: usize| e.built.get(&i).map(|b| (b.spec.midi_in, b.spec.midi_out));
+        let idx = self.keys.get(key).copied();
+        let before = idx.and_then(|i| flow(self, i));
+        self.apply_spec(key, spec, copy);
+        if copy {
+            // Reported once, under the preset's own key.
+            self.errors.remove(key);
+        }
+        // Preset blocks route by what the preset gives.
+        if let Some(i) = idx
+            && flow(self, i) != before
+        {
+            self.generation += 1;
+        }
+    }
+
+    fn apply_spec(&mut self, key: &str, spec: Result<InstSpec, String>, copy: bool) {
         let idx = match self.keys.get(key) {
             Some(i) => *i,
             None => {
@@ -458,7 +532,7 @@ impl Engine {
         };
         if let Some(b) = self.built.get(&idx)
             && same_shape(&b.spec.nodes, &spec.nodes)
-            && (b.spec.midi_in, &b.spec.outputs, b.spec.midi_out) == (spec.midi_in, &spec.outputs, spec.midi_out)
+            && (b.spec.midi_in, b.spec.midi_out, b.spec.route) == (spec.midi_in, spec.midi_out, spec.route)
         {
             let msgs = diff(idx, &b.spec, &spec);
             for m in msgs {
@@ -475,12 +549,10 @@ impl Engine {
         match instantiate(&spec.nodes, sr, &mut handles) {
             Ok(chain) => {
                 let meter = Arc::clone(self.meters.entry(idx).or_default());
-                let mut inst = Instance::new(chain, spec.midi_in, meter);
+                let mut inst = Instance::new(chain, spec.midi_in, spec.midi_out, spec.route, meter);
                 inst.gain = spec.gain;
-                inst.outputs = spec.outputs.clone();
-                inst.midi_out = spec.midi_out;
                 self.send(Msg::Instance(idx, Some(Box::new(inst))));
-                self.built.insert(idx, Built { spec, handles, controls: None });
+                self.built.insert(idx, Built { spec, handles, controls: None, copy });
                 self.errors.remove(key);
             }
             Err(e) => {
@@ -536,7 +608,9 @@ impl Engine {
         }
     }
 
-    fn sync_controls(&mut self, settings: &Settings, key: &str, preset: &backline_model::Preset) {
+    /// Controls of instance `key`, whose devices `owner` (the preset's key) holds. Each target
+    /// keeps the saved value a preset block resets it to.
+    fn sync_controls(&mut self, settings: &Settings, key: &str, owner: &str, preset: &backline_model::Preset) {
         let Some(&idx) = self.keys.get(key) else { return };
         let Some(built) = self.built.get(&idx) else { return };
         let devs: Vec<&Dev> = devices(&built.spec.nodes);
@@ -554,23 +628,18 @@ impl Engine {
             }
             let mut targets = Vec::new();
             for t in &control.targets {
-                let Some(d) = devs.iter().position(|d| d.owner == key && d.slot == t.device) else { continue };
-                let plugin = devs.get(d).map(|x| x.plugin.as_str()).unwrap_or_default();
+                let Some(d) = devs.iter().position(|d| d.owner == owner && d.slot == t.device) else { continue };
+                let Some(dev) = devs.get(d) else { continue };
                 let Some(param) =
-                    backline_devices::info(plugin).and_then(|i| i.params.iter().find(|p| p.id == t.param))
+                    backline_devices::info(&dev.plugin).and_then(|i| i.params.iter().find(|p| p.id == t.param))
                 else {
                     continue;
                 };
-                targets.push((d, param.id, t.min, t.max, t.curve));
+                let saved = dev.params.get(param.id).copied().unwrap_or(param.default);
+                targets.push(TargetRt { device: d, param: param.id, min: t.min, max: t.max, curve: t.curve, saved });
             }
             ck.push((sources.clone(), targets.clone()));
-            rt.push(ControlRt {
-                sources,
-                targets: targets
-                    .into_iter()
-                    .map(|(device, param, min, max, curve)| TargetRt { device, param, min, max, curve })
-                    .collect(),
-            });
+            rt.push(ControlRt { sources, targets });
         }
         if built.controls.as_ref() != Some(&ck) {
             self.send(Msg::Controls(idx, rt));
@@ -580,7 +649,7 @@ impl Engine {
         }
     }
 
-    fn sync_song(&mut self, project: &Project, focus: Option<(&str, Option<&str>)>) {
+    fn sync_song(&mut self, project: &Project, settings: &Settings, focus: Option<(&str, Option<&str>)>) {
         let Some((name, scene)) = focus else {
             if self.song.take().is_some() {
                 self.send(Msg::Song(None));
@@ -591,12 +660,18 @@ impl Engine {
             self.errors.insert("song".into(), format!("no song `{name}`"));
             return;
         };
-        let key = (name.to_string(), scene.map(String::from), song.clone(), self.generation);
+        let routes = settings
+            .outputs
+            .iter()
+            .map(|b| self.route(settings, &b.name, false))
+            .chain(settings.midi_outputs.iter().map(|b| self.route(settings, &b.name, true)))
+            .collect();
+        let key = (name.to_string(), scene.map(String::from), song.clone(), self.generation, routes);
         if self.song.as_ref() == Some(&key) {
             return;
         }
         self.errors.remove("song");
-        match self.build_song(project, song, scene) {
+        match self.build_song(project, settings, song, scene) {
             Ok(rt) => self.send(Msg::Song(Some(Box::new(rt)))),
             Err(e) => {
                 self.errors.insert("song".into(), e);
@@ -606,7 +681,13 @@ impl Engine {
         self.song = Some(key);
     }
 
-    fn build_song(&mut self, project: &Project, song: &Song, scene: Option<&str>) -> Result<SongRt, String> {
+    fn build_song(
+        &mut self,
+        project: &Project,
+        settings: &Settings,
+        song: &Song,
+        scene: Option<&str>,
+    ) -> Result<SongRt, String> {
         let flat = flatten(song, scene)?;
         let tempo = song.tempo_map(scene)?;
         let mut items = Vec::new();
@@ -615,8 +696,15 @@ impl Engine {
             let kind = match &f.kind {
                 BlockKind::Preset(p) => {
                     let bus = self.bus_names.iter().position(|b| *b == p.input);
-                    match (bus, self.keys.get(&preset_key(&p.name))) {
-                        (Some(bus), Some(&inst)) => ItemKind::Preset { bus, channel: p.channel, inst },
+                    match (bus, self.keys.get(&copy_key(&p.name, &p.input, p.channel))) {
+                        (Some(bus), Some(&inst)) => {
+                            let midi = self.built.get(&inst).is_some_and(|b| b.spec.midi_out);
+                            let route = self.route(settings, &p.output, midi).unwrap_or_else(|e| {
+                                problems.push(format!("{}: {e}", p.name));
+                                Route::default()
+                            });
+                            ItemKind::Preset { bus, channel: p.channel, inst, route }
+                        }
                         (None, _) => {
                             problems.push(format!("no input bus `{}`", p.input));
                             continue;

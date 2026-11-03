@@ -24,7 +24,7 @@ Missing fields take their defaults. Types: `crates/model/src`.
 
 ```json
 {
-  "volume_db": 0.0, "mute": false, "output": "Master", "surface": "Generic",
+  "volume_db": 0.0, "mute": false, "surface": "Generic",
   "chain": [
     {"id": "synth", "plugin": "subtractive_synth", "params": {"cutoff": 1400.0}},
     {"id": "split", "layers": [
@@ -60,7 +60,7 @@ them. `state` is an external plugin's opaque state, base64. Plugin ids: built-in
   "rows": 4,
   "blocks": [
     {"row": 0, "at": 0.0, "tempo": {"points": [{"at": 0.0, "bpm": 96.0, "sig": [4, 4], "curve": "linear"}]}},
-    {"row": 1, "at": 0.0, "preset": {"name": "Juno Pad", "input": "All"}},
+    {"row": 1, "at": 0.0, "preset": {"name": "Juno Pad", "input": "All", "output": "Master"}},
     {"row": 2, "at": 0.0, "len": 16.0, "midi": {"file": "clips/beat.mid", "player": "808", "transpose": 0, "loop": true}},
     {"row": 3, "at": 12.0, "len": 4.0, "audio": {"file": "clips/riser.wav", "player": "Default", "gain_db": 0.0, "loop": false}},
     {"row": 1, "at": 16.0, "scene": "CHORUS"}

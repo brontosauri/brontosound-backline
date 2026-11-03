@@ -3,17 +3,16 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// A chain of devices with a mixer level, an output bus and surface controls.
+/// A chain of devices with a mixer level and surface controls.
 ///
-/// The first slot decides what the preset accepts: MIDI (starts with an instrument or MIDI
-/// effect) or audio (starts with an audio effect).
+/// The chain decides what the preset takes and gives: MIDI to audio (an instrument), MIDI to
+/// MIDI (MIDI effects only) or audio to audio (audio effects only). Where it plays from and to
+/// is set by the song's preset blocks.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preset {
     pub volume_db: f32,
     pub mute: bool,
-    /// Audio output bus (defined in settings).
-    pub output: String,
     pub chain: Vec<Slot>,
     pub controls: Vec<Control>,
     /// Virtual surface the controls are bound to.
@@ -25,7 +24,6 @@ impl Default for Preset {
         Self {
             volume_db: 0.0,
             mute: false,
-            output: crate::MASTER.into(),
             chain: Vec::new(),
             controls: Vec::new(),
             surface: crate::GENERIC_SURFACE.into(),

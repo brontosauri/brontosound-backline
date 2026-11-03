@@ -74,7 +74,7 @@ fn header(ui: &mut Ui, app: &mut App, health: &Health) {
 }
 
 /// "Outputs 1 and 2".
-fn channels(app: &App, bus: &str) -> String {
+pub(crate) fn channels(app: &App, bus: &str) -> String {
     let Some(b) = app.settings.output(bus) else { return "Not set up".into() };
     let names: Vec<String> = b.channels.iter().map(|c| (c + 1).to_string()).collect();
     match names.as_slice() {

@@ -9,7 +9,7 @@ use crate::{Drag, View, theme};
 use backline_app::{App, Page};
 use backline_engine::MidiClip;
 use backline_model::{
-    ALL_INPUTS, AudioBlock, Block, BlockKind, Curve, MidiBlock, PresetBlock, TempoBlock, TempoPoint, bar_len,
+    ALL_INPUTS, AudioBlock, Block, BlockKind, Curve, MASTER, MidiBlock, PresetBlock, TempoBlock, TempoPoint, bar_len,
     unique_name,
 };
 use egui::{
@@ -106,7 +106,10 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
 
 fn header(ui: &mut Ui, app: &mut App, song: &str, b: &Block) -> Option<Act> {
     let mut act = None;
-    let sig = theme::block(&b.kind);
+    let sig = match &b.kind {
+        BlockKind::Preset(p) => chain::patch_look(&app.project, &p.name).1,
+        kind => theme::block(kind),
+    };
     let tempo = songs::tempo_map(app);
     let len = app.project.songs.get(song).map_or(0.0, |s| s.block_len(b));
     let bar = |beat: f64| tempo.bar_beat(beat).0;
@@ -119,7 +122,10 @@ fn header(ui: &mut Ui, app: &mut App, song: &str, b: &Block) -> Option<Act> {
         BlockKind::Midi(m) => {
             (Icon::Midi, stem(&m.file), format!("MIDI clip, {bars}{}", if m.looped { ", looped" } else { "" }))
         }
-        BlockKind::Preset(p) => (Icon::Keyboard, p.name.clone(), format!("Patch change at bar {}{inside}", bar(b.at))),
+        BlockKind::Preset(p) => {
+            let icon = chain::patch_look(&app.project, &p.name).0;
+            (icon, p.name.clone(), format!("Patch change at bar {}{inside}", bar(b.at)))
+        }
         BlockKind::Tempo(t) => {
             let n = t.points.len();
             let points = if n == 1 { "1 point".to_string() } else { format!("{n} points") };
@@ -588,7 +594,13 @@ fn midi_player(ui: &mut Ui, app: &mut App, player: &mut String) -> bool {
         *player = new;
         changed = true;
     }
-    let presets: Vec<String> = app.project.presets.keys().cloned().collect();
+    let presets: Vec<String> = app
+        .project
+        .presets
+        .keys()
+        .filter(|n| backline_engine::preset_flow(&app.project, n) == Some((true, false)))
+        .cloned()
+        .collect();
     let audio_outs: Vec<String> = app.settings.outputs.iter().map(|b| b.name.clone()).collect();
     let midi_outs: Vec<String> = app.settings.midi_outputs.iter().map(|b| b.name.clone()).collect();
     let key = format!("midi/{player}");
@@ -629,8 +641,56 @@ fn arrow(ui: &mut Ui, width: f32, height: f32, midi: bool) {
     p.add(Shape::convex_polygon(head, color, Stroke::NONE));
 }
 
+/// What patch `name` takes and gives: `(midi_in, midi_out)`; MIDI to audio when it is empty.
+fn flow(app: &App, name: &str) -> (bool, bool) {
+    backline_engine::preset_flow(&app.project, name).unwrap_or((true, false))
+}
+
+/// Moves a patch change's input and output to buses of the kind its patch takes and gives.
+/// Buses this computer doesn't know stay: the project may come from another one.
+pub(crate) fn fit(app: &App, pb: &mut PresetBlock) {
+    let (takes_midi, gives_midi) = flow(app, &pb.name);
+    let s = &app.settings;
+    if takes_midi && s.audio_input(&pb.input).is_some() {
+        pb.input = ALL_INPUTS.into();
+    }
+    if !takes_midi
+        && (pb.input == ALL_INPUTS || s.input(&pb.input).is_some())
+        && let Some(b) = s.audio_inputs.first()
+    {
+        pb.input = b.name.clone();
+    }
+    if gives_midi
+        && s.output(&pb.output).is_some()
+        && let Some(b) = s.midi_outputs.first()
+    {
+        pb.output = b.name.clone();
+    }
+    if !gives_midi && s.midi_output(&pb.output).is_some() {
+        pb.output = MASTER.into();
+    }
+}
+
+/// A picker of `(value, label, detail)` options.
+fn bus_pick(ui: &mut Ui, id: &str, value: &mut String, options: &[(String, String, String)], width: f32) {
+    let current = options.iter().find(|o| o.0 == *value).map_or(value.clone(), |o| o.1.clone());
+    let mut pick = None;
+    widgets::select(ui, id, &current, width, |ui| {
+        for (v, label, detail) in options {
+            if widgets::item_detail(ui, v == value, label, detail).clicked() {
+                pick = Some(v.clone());
+            }
+        }
+    });
+    if let Some(v) = pick {
+        *value = v;
+    }
+}
+
 fn patch_change(ui: &mut Ui, app: &mut App, pb: &mut PresetBlock) {
     let presets: Vec<String> = app.project.presets.keys().cloned().collect();
+    let before = pb.name.clone();
+    let (takes_midi, gives_midi) = flow(app, &pb.name);
     egui::ScrollArea::horizontal().id_salt("patch_change").show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -640,82 +700,81 @@ fn patch_change(ui: &mut Ui, app: &mut App, pb: &mut PresetBlock) {
                 ui.add_space(22.0);
                 ui.spacing_mut().item_spacing.y = 6.0;
                 widgets::label(ui, "Plays from");
-                let mut options =
-                    vec![(ALL_INPUTS.to_string(), "Any keyboard".to_string(), "Every connected keyboard".to_string())];
-                for b in &app.settings.inputs {
-                    let ports: Vec<String> = b.sources.iter().map(|s| s.port.clone()).collect();
-                    let detail = if ports.is_empty() {
-                        "No keyboards in it yet".into()
-                    } else {
-                        format!("Group: {}", crate::list_names(&ports))
-                    };
-                    options.push((b.name.clone(), b.name.clone(), detail));
-                }
-                for b in &app.settings.audio_inputs {
-                    options.push((b.name.clone(), b.name.clone(), "Audio input".into()));
-                }
-                let current = options.iter().find(|o| o.0 == pb.input).map_or(pb.input.clone(), |o| o.1.clone());
-                let mut pick = None;
-                widgets::select(ui, "plays_from", &current, 236.0, |ui| {
-                    for (value, label, detail) in &options {
-                        if widgets::item_detail(ui, *value == pb.input, label, detail).clicked() {
-                            pick = Some(value.clone());
-                        }
+                let mut options = Vec::new();
+                if takes_midi {
+                    options.push((
+                        ALL_INPUTS.to_string(),
+                        "Any keyboard".to_string(),
+                        "Every connected keyboard".to_string(),
+                    ));
+                    for b in &app.settings.inputs {
+                        let ports: Vec<String> = b.sources.iter().map(|s| s.port.clone()).collect();
+                        let detail = if ports.is_empty() {
+                            "No keyboards in it yet".into()
+                        } else {
+                            format!("Group: {}", crate::list_names(&ports))
+                        };
+                        options.push((b.name.clone(), b.name.clone(), detail));
                     }
-                });
-                if let Some(v) = pick {
-                    pb.input = v;
+                } else {
+                    for b in &app.settings.audio_inputs {
+                        options.push((b.name.clone(), b.name.clone(), "Audio input".into()));
+                    }
                 }
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 8.0;
-                    widgets::label(ui, "Channel");
-                    let mut opts: Vec<(Option<u8>, String)> = vec![(None, "Any".into())];
-                    opts.extend((1..=16).map(|c| (Some(c), c.to_string())));
-                    widgets::choose(ui, "channel", &mut pb.channel, &opts, 84.0);
-                });
-                widgets::hint(ui, "Other keyboards keep the sound they have.");
+                bus_pick(ui, "plays_from", &mut pb.input, &options, 236.0);
+                if takes_midi {
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        widgets::label(ui, "Channel");
+                        let mut opts: Vec<(Option<u8>, String)> = vec![(None, "Any".into())];
+                        opts.extend((1..=16).map(|c| (Some(c), c.to_string())));
+                        widgets::choose(ui, "channel", &mut pb.channel, &opts, 84.0);
+                    });
+                }
+                widgets::hint(ui, "Other inputs keep the patch they have.");
             });
-            arrow(ui, cable, 230.0, true);
+            arrow(ui, cable, 230.0, takes_midi);
             ui.vertical(|ui| {
                 ui.set_width(300.0);
                 patch_card(ui, app, pb, &presets);
             });
-            arrow(ui, cable, 230.0, false);
+            arrow(ui, cable, 230.0, gives_midi);
             ui.vertical(|ui| {
                 ui.set_width(196.0);
                 ui.add_space(22.0);
                 ui.spacing_mut().item_spacing.y = 6.0;
                 widgets::label(ui, "Sends to");
-                let out = app.project.presets.get(&pb.name).map_or("—".to_string(), |p| p.output.clone());
-                let (r, _) = ui.allocate_exact_size(vec2(196.0, 34.0), Sense::hover());
-                ui.painter().rect(r, 8.0, theme::FIELD, Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
-                theme::text(
-                    ui.painter(),
-                    pos2(r.left() + 12.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    &out,
-                    14.0,
-                    400.0,
-                    theme::TEXT2,
-                );
-                widgets::hint(ui, "Set in the patch. Change it on the Patches page.");
+                let options: Vec<(String, String, String)> = if gives_midi {
+                    app.settings.midi_outputs.iter().map(|b| (b.name.clone(), b.name.clone(), b.port.clone())).collect()
+                } else {
+                    app.settings
+                        .outputs
+                        .iter()
+                        .map(|b| (b.name.clone(), b.name.clone(), crate::home::channels(app, &b.name)))
+                        .collect()
+                };
+                bus_pick(ui, "sends_to", &mut pb.output, &options, 196.0);
             });
         });
     });
+    if pb.name != before {
+        fit(app, pb);
+    }
 }
 
 fn patch_card(ui: &mut Ui, app: &App, pb: &mut PresetBlock, presets: &[String]) {
+    let (icon, sig) = chain::patch_look(&app.project, &pb.name);
     let frame = Frame::new()
         .fill(theme::CARD)
-        .stroke(Stroke::new(1.5, theme::INSTRUMENT.edge))
+        .stroke(Stroke::new(1.5, sig.edge))
         .corner_radius(14)
         .inner_margin(Margin::symmetric(18, 16));
     frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 14.0;
         ui.horizontal(|ui| {
-            widgets::tile(ui, Icon::Keyboard, theme::INSTRUMENT.tile, theme::INSTRUMENT.color, 34.0);
+            widgets::tile(ui, icon, sig.tile, sig.color, 34.0);
             let resp = widgets::title_button(ui, &pb.name, 22.0);
             egui::Popup::menu(&resp).width(240.0).show(|ui| {
                 for n in presets {

@@ -135,6 +135,14 @@ impl Chain {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn param(&mut self, device: usize, id: &str) -> Option<f32> {
+        match self.nth(device)? {
+            Node::Audio { plugin, .. } => plugin.param(id),
+            _ => None,
+        }
+    }
+
     pub(crate) fn set_bypass(&mut self, device: usize, on: bool) {
         if let Some(Node::Audio { bypass, .. } | Node::Midi { bypass, .. }) = self.nth(device) {
             *bypass = on;

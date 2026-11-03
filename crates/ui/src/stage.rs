@@ -401,8 +401,7 @@ fn keyboards(ui: &mut Ui, app: &App, name: &str) {
         .engine
         .live()
         .into_iter()
-        .map(|(bus, key)| {
-            let patch = key.strip_prefix("preset/").unwrap_or(&key).to_string();
+        .map(|(bus, patch)| {
             let next = flat
                 .iter()
                 .filter(|f| f.at > beat)

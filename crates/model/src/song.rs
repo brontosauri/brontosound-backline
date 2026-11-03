@@ -79,11 +79,13 @@ pub struct PresetBlock {
     /// Only this MIDI channel (1-16).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub channel: Option<u8>,
+    /// Audio output bus, or MIDI output bus for a preset that ends in MIDI.
+    pub output: String,
 }
 
 impl Default for PresetBlock {
     fn default() -> Self {
-        Self { name: String::new(), input: crate::ALL_INPUTS.into(), channel: None }
+        Self { name: String::new(), input: crate::ALL_INPUTS.into(), channel: None, output: crate::MASTER.into() }
     }
 }
 
@@ -470,7 +472,7 @@ mod tests {
             kind: BlockKind::Preset(PresetBlock { name: "Pad".into(), ..Default::default() }),
         };
         let j = serde_json::to_string(&b).unwrap();
-        assert_eq!(j, r#"{"row":1,"at":0.0,"preset":{"name":"Pad","input":"All"}}"#);
+        assert_eq!(j, r#"{"row":1,"at":0.0,"preset":{"name":"Pad","input":"All","output":"Master"}}"#);
         assert_eq!(serde_json::from_str::<Block>(&j).unwrap(), b);
         let s: Block = serde_json::from_str(r#"{"row":0,"at":16,"scene":"VERSE"}"#).unwrap();
         assert_eq!(s.kind, BlockKind::Scene("VERSE".into()));

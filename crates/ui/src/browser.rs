@@ -244,16 +244,8 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
     };
     let patch_rows = |ui: &mut Ui, depth: usize| {
         for n in &patches {
-            item(
-                ui,
-                depth,
-                Drag::Preset(n.clone()),
-                Icon::Keyboard,
-                (theme::INSTRUMENT.tile, theme::INSTRUMENT.color),
-                n,
-                "",
-                false,
-            );
+            let (icon, sig) = crate::chain::patch_look(&app.project, n);
+            item(ui, depth, Drag::Preset(n.clone()), icon, (sig.tile, sig.color), n, "", false);
         }
     };
     let clip_rows = |ui: &mut Ui, depth: usize| {

@@ -6,7 +6,8 @@ use crate::theme::{self, Signal};
 use crate::widgets;
 use crate::{Drag, theme::INSTRUMENT};
 use backline_devices::{Kind, Unit};
-use backline_model::{Control, Curve, Layer, Slot, SlotKind, Target, find_mut, unique_name, walk};
+use backline_engine::Flow;
+use backline_model::{Control, Curve, Layer, Project, Slot, SlotKind, Target, find_mut, unique_name, walk};
 use egui::{Align, Align2, Color32, Layout, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 /// What the user asked for besides editing the chain.
@@ -47,6 +48,16 @@ pub(crate) fn label(s: &Slot) -> (String, Signal) {
         ),
         SlotKind::Layers { .. } => ("Layers".into(), INSTRUMENT),
         SlotKind::Preset { preset } => (preset.clone(), INSTRUMENT),
+    }
+}
+
+/// A patch's icon and colors, by what it takes and gives: an instrument (MIDI to audio), MIDI
+/// effects (MIDI to MIDI) or audio effects (audio to audio).
+pub(crate) fn patch_look(project: &Project, name: &str) -> (Icon, Signal) {
+    match backline_engine::preset_flow(project, name) {
+        Some((true, true)) => (Icon::Midi, theme::MIDI),
+        Some((false, false)) => (Icon::Audio, theme::AUDIO),
+        _ => (Icon::Keyboard, INSTRUMENT),
     }
 }
 
@@ -126,22 +137,96 @@ fn node(ui: &mut Ui, width: f32, height: f32, r: f32, icon: Icon, sig: Signal, t
     resp
 }
 
-/// The patch's chain, from the keyboard to `output`. `featured` are (device, param) pairs
-/// worth a knob on the card: the ones the patch's controls drive.
+/// What each slot of a patch takes and gives, and where the thing being dragged may go.
+/// Worked out from the project before the chain is borrowed for editing.
+#[derive(Default)]
+pub(crate) struct Fits {
+    flows: Vec<Flow>,
+    /// The dragged device or patch: its name and flow, `Err` when it fits nowhere.
+    drag: Option<(String, Result<Flow, String>)>,
+}
+
+impl Fits {
+    pub(crate) fn new(project: &Project, owner: &str, chain: &[Slot], drag: Option<&Drag>) -> Self {
+        let flows = chain.iter().map(|s| backline_engine::slot_flow(project, owner, s).ok().flatten()).collect();
+        let drag = drag
+            .and_then(|d| slot_for(d, &mut Vec::new()))
+            .map(|slot| (label(&slot).0, backline_engine::slot_flow(project, owner, &slot)));
+        Self { flows, drag }
+    }
+
+    /// What the patch takes and gives; MIDI to audio when it is empty.
+    fn ends(&self) -> (bool, bool) {
+        let first = self.flows.iter().find_map(|f| *f).is_none_or(|f| f.0);
+        let last = self.flows.iter().rev().find_map(|f| *f).is_some_and(|f| f.1);
+        (first, last)
+    }
+
+    /// Whether the signal on the cable before slot `i` (`i` = len: after the last) is MIDI.
+    fn midi_at(&self, i: usize) -> bool {
+        self.flows.get(..i).unwrap_or_default().iter().rev().find_map(|f| *f).map_or(self.ends().0, |f| f.1)
+    }
+
+    /// Whether the dragged thing can go on the cable before slot `i`: it takes what comes in
+    /// and gives what the next slot takes. The patch's own ends follow the chain.
+    fn edge(&self, i: usize) -> bool {
+        let Some((_, Ok(flow))) = &self.drag else { return false };
+        let Some((takes, gives)) = *flow else { return true };
+        let before = self.flows.get(..i).unwrap_or_default().iter().rev().find_map(|f| *f);
+        let after = self.flows.get(i..).unwrap_or_default().iter().find_map(|f| *f);
+        before.is_none_or(|f| f.1 == takes) && after.is_none_or(|f| f.0 == gives)
+    }
+
+    /// The dragged instrument's name, when dropping it on `slot` (the `i`th) layers them.
+    fn stacks(&self, i: usize, slot: &Slot) -> Option<&str> {
+        const INSTRUMENT: Option<(bool, bool)> = Some((true, false));
+        let Some((name, Ok(INSTRUMENT))) = &self.drag else { return None };
+        let flow = self.flows.get(i).copied().flatten();
+        let fits = match slot.kind {
+            SlotKind::Layers { .. } => flow.is_none() || flow == INSTRUMENT,
+            _ => flow == INSTRUMENT,
+        };
+        fits.then_some(name.as_str())
+    }
+}
+
+/// A cable that takes drops: while something is dragged over it, a plus where it fits, a
+/// no-entry sign where it doesn't. Returns what was dropped where it fits.
+fn edge(ui: &mut Ui, width: f32, height: f32, midi: bool, fits: bool) -> Option<std::sync::Arc<Drag>> {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let c = rect.center();
+    let p = ui.painter();
+    widgets::cable(p, pos2(rect.left(), c.y), pos2(rect.right(), c.y), midi);
+    resp.dnd_hover_payload::<Drag>()?;
+    if fits {
+        p.circle_filled(c, 11.0, theme::ACCENT);
+        icons::paint(p, Rect::from_center_size(c, Vec2::splat(14.0)), Icon::Plus, theme::ON_ACCENT);
+        resp.dnd_release_payload::<Drag>()
+    } else {
+        p.circle(c, 11.0, theme::PROBLEM_FILL, Stroke::new(1.5, theme::PROBLEM));
+        p.rect_filled(Rect::from_center_size(c, vec2(12.0, 3.0)), 1.0, theme::PROBLEM);
+        None
+    }
+}
+
+/// The patch's chain, from its input to its output. Devices drop on the cables (or, while the
+/// chain is empty, on the drop zone); an instrument dropped on an instrument layers them.
+/// `featured` are (device, param) pairs worth a knob on the card: the ones the patch's
+/// controls drive.
 pub(crate) fn row(
     ui: &mut Ui,
     chain: &mut Vec<Slot>,
     selected: &mut Option<String>,
     out: &mut Out,
-    output: &str,
+    fits: &Fits,
     featured: &[(String, String)],
 ) {
     let mut ids = slot_ids(chain);
-    let midi_in = !chain.first().is_some_and(|s| matches!(&s.kind, SlotKind::Device { plugin, .. } if backline_devices::kind(plugin) == Some(Kind::AudioEffect)));
+    let (midi_in, midi_out) = fits.ends();
     let height = chain
         .iter()
         .map(|s| match &s.kind {
-            SlotKind::Layers { layers } => 82.0 + 37.0 * layers.len() as f32,
+            SlotKind::Layers { layers } => 54.0 + 37.0 * layers.len() as f32,
             _ => 150.0,
         })
         .fold(150.0f32, f32::max);
@@ -154,10 +239,12 @@ pub(crate) fn row(
                 .clamp(156.0, 220.0),
         })
         .collect();
-    let fixed = 48.0 + 52.0 + widths.iter().sum::<f32>() + 96.0;
-    let cables = (chain.len() + 2) as f32;
-    let cable_w = ((ui.available_width() - fixed) / cables).max(14.0);
+    let empty = chain.is_empty();
+    let fixed = 48.0 + 56.0 + widths.iter().sum::<f32>() + if empty { 96.0 } else { 0.0 };
+    let cables = if empty { 2.0 } else { (chain.len() + 1) as f32 };
+    let cable_w = ((ui.available_width() - fixed) / cables).max(32.0);
     let mut op = None;
+    let mut insert = None;
     egui::ScrollArea::horizontal().id_salt("chain").show(ui, |ui| {
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -167,30 +254,125 @@ pub(crate) fn row(
                 (Icon::Audio, theme::AUDIO, "Audio in")
             };
             node(ui, 48.0, height, 21.0, icon, sig, text);
-            let mut midi = midi_in;
-            let n = chain.len();
-            for (i, slot) in chain.iter_mut().enumerate() {
-                cable(ui, cable_w, height, midi);
-                let w = widths.get(i).copied().unwrap_or(176.0);
-                if let Some(o) = card(ui, slot, i, n, w, height, selected, out, featured, &mut ids) {
-                    op = Some((slot.id.clone(), o));
+            if empty {
+                cable(ui, cable_w, height, midi_in);
+                let r = widgets::drop_zone(ui, vec2(96.0, height), "Drop a device");
+                if fits.edge(0)
+                    && let Some(d) = r.dnd_release_payload::<Drag>()
+                {
+                    insert = Some((0, d));
                 }
-                midi = midi_after(slot, midi);
+                cable(ui, cable_w, height, midi_in);
+            } else {
+                let n = chain.len();
+                for (i, slot) in chain.iter_mut().enumerate() {
+                    if let Some(d) = edge(ui, cable_w, height, fits.midi_at(i), fits.edge(i)) {
+                        insert = Some((i, d));
+                    }
+                    let w = widths.get(i).copied().unwrap_or(176.0);
+                    let stack = fits.stacks(i, slot);
+                    if let Some(o) = card(ui, slot, i, n, w, height, selected, out, featured, &mut ids, stack) {
+                        op = Some((slot.id.clone(), o));
+                    }
+                }
+                if let Some(d) = edge(ui, cable_w, height, midi_out, fits.edge(n)) {
+                    insert = Some((n, d));
+                }
             }
-            cable(ui, cable_w, height, midi);
-            let text = if chain.is_empty() { "Drop an instrument" } else { "Drop an effect" };
-            let r = widgets::drop_zone(ui, vec2(96.0, height), text);
-            if let Some(slot) = r.dnd_release_payload::<Drag>().and_then(|d| slot_for(&d, &mut ids)) {
-                *selected = Some(slot.id.clone());
-                chain.push(slot);
-                out.changed = true;
-            }
-            cable(ui, cable_w, height, midi);
-            node(ui, 52.0, height, 21.0, Icon::Speaker, theme::AUDIO, output);
+            let (icon, sig, text) = if midi_out {
+                (Icon::Midi, theme::MIDI, "MIDI out")
+            } else {
+                (Icon::Speaker, theme::AUDIO, "Audio out")
+            };
+            node(ui, 56.0, height, 21.0, icon, sig, text);
         });
     });
+    if let Some((i, d)) = insert
+        && let Some(slot) = slot_for(&d, &mut ids)
+    {
+        *selected = Some(slot.id.clone());
+        chain.insert(i.min(chain.len()), slot);
+        out.changed = true;
+    }
     if let Some((id, o)) = op {
         out.changed |= apply(chain, &id, o);
+    }
+}
+
+/// Layers `new` with `slot`: into the rack's first empty layer or a new one, or `slot` and
+/// `new` become a rack of two layers.
+fn stack(slot: &mut Slot, new: Slot, ids: &mut Vec<String>) {
+    if let SlotKind::Layers { layers } = &mut slot.kind {
+        match layers.iter_mut().find(|l| l.chain.is_empty()) {
+            Some(l) => l.chain.push(new),
+            None => {
+                let name = format!("Layer {}", layers.len() + 1);
+                layers.push(Layer { name, chain: vec![new], ..Default::default() });
+            }
+        }
+        return;
+    }
+    let id = unique_name("layers", |n| ids.iter().any(|i| i == n));
+    ids.push(id.clone());
+    let old = std::mem::replace(slot, Slot { id, bypass: false, kind: SlotKind::Layers { layers: Vec::new() } });
+    if let SlotKind::Layers { layers } = &mut slot.kind {
+        layers.push(Layer { name: "Layer 1".into(), chain: vec![old], ..Default::default() });
+        layers.push(Layer { name: "Layer 2".into(), chain: vec![new], ..Default::default() });
+    }
+}
+
+/// A rack's layer on its card. `new`: where a dropped instrument would go.
+struct Row {
+    name: String,
+    plays: String,
+    keys: String,
+    new: bool,
+}
+
+impl Row {
+    fn of(l: &Layer) -> Self {
+        let keys = format!("{} to {}", widgets::note_name(l.keys[0]), widgets::note_name(l.keys[1]));
+        Row {
+            name: l.name.clone(),
+            plays: l.chain.first().map_or("Empty".to_string(), |s| label(s).0),
+            keys,
+            new: false,
+        }
+    }
+}
+
+fn layer_rows(p: &egui::Painter, body: Rect, rows: &[Row], hovered: Option<usize>) {
+    for (k, row) in rows.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(body.left(), body.top() + 37.0 * k as f32), vec2(body.width(), 30.0));
+        let fill = if hovered == Some(k) { theme::RAISED_HOVER } else { theme::HOVER };
+        let stroke = if row.new { Stroke::new(1.5, theme::ACCENT) } else { Stroke::NONE };
+        p.rect(r, 8.0, fill, stroke, StrokeKind::Inside);
+        p.rect_filled(
+            Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), Vec2::splat(10.0)),
+            3.0,
+            layer_color(k),
+        );
+        let at = pos2(r.left() + 28.0, r.center().y);
+        let name = theme::text_max(p, at, Align2::LEFT_CENTER, &row.name, 13.5, 600.0, theme::TEXT, 80.0);
+        // Key ranges only where they leave room for what the layer plays.
+        let end = if r.width() >= 240.0 {
+            let at = pos2(r.right() - 10.0, r.center().y);
+            theme::text(p, at, Align2::RIGHT_CENTER, &row.keys, 12.5, 400.0, theme::TEXT2).left()
+        } else {
+            r.right()
+        };
+        let max = end - name.right() - 16.0;
+        let color = if row.new { theme::ACCENT_TEXT } else { theme::TEXT3 };
+        theme::text_max(
+            p,
+            pos2(name.right() + 8.0, r.center().y),
+            Align2::LEFT_CENTER,
+            &row.plays,
+            12.5,
+            400.0,
+            color,
+            max,
+        );
     }
 }
 
@@ -207,12 +389,57 @@ fn card(
     out: &mut Out,
     featured: &[(String, String)],
     ids: &mut Vec<String>,
+    stacks: Option<&str>,
 ) -> Option<Op> {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     let is_sel = selected.as_deref() == Some(slot.id.as_str());
     let p = &ui.painter().clone();
-    let stroke = if is_sel { Stroke::new(1.5, theme::ACCENT) } else { Stroke::new(1.0, theme::CARD) };
+    let layering = stacks.filter(|_| resp.dnd_hover_payload::<Drag>().is_some());
+    let stroke =
+        if is_sel || layering.is_some() { Stroke::new(1.5, theme::ACCENT) } else { Stroke::new(1.0, theme::CARD) };
     p.rect(rect, 12.0, theme::CARD, stroke, StrokeKind::Inside);
+    if let Some(new) = layering {
+        // What dropping here makes: a rack with the dragged instrument as a layer.
+        let full = Row::of(&Layer::default()).keys;
+        let rows = match &slot.kind {
+            SlotKind::Layers { layers } => {
+                let mut rows: Vec<Row> = layers.iter().map(Row::of).collect();
+                match layers.iter().position(|l| l.chain.is_empty()).and_then(|k| rows.get_mut(k)) {
+                    Some(r) => (r.plays, r.new) = (new.to_string(), true),
+                    None => {
+                        let name = format!("Layer {}", rows.len() + 1);
+                        rows.push(Row { name, plays: new.to_string(), keys: full, new: true });
+                    }
+                }
+                rows
+            }
+            _ => vec![
+                Row { name: "Layer 1".into(), plays: label(slot).0, keys: full.clone(), new: false },
+                Row { name: "Layer 2".into(), plays: new.to_string(), keys: full, new: true },
+            ],
+        };
+        let head = Rect::from_min_size(rect.min + vec2(12.0, 11.0), vec2(width - 24.0, 24.0));
+        widgets::paint_tile(
+            p,
+            Rect::from_min_size(head.min, Vec2::splat(24.0)),
+            Icon::Keyboard,
+            INSTRUMENT.tile,
+            INSTRUMENT.color,
+        );
+        let at = pos2(head.left() + 32.0, head.center().y);
+        theme::text_max(p, at, Align2::LEFT_CENTER, "Layers", 13.5, 650.0, theme::TEXT, width - 92.0);
+        let body = Rect::from_min_max(
+            pos2(rect.left() + 12.0, head.bottom() + 7.0),
+            pos2(rect.right() - 12.0, rect.bottom() - 12.0),
+        );
+        layer_rows(&p.with_clip_rect(body), body, &rows, None);
+        if let Some(new) = resp.dnd_release_payload::<Drag>().and_then(|d| slot_for(&d, ids)) {
+            stack(slot, new, ids);
+            *selected = Some(slot.id.clone());
+            out.changed = true;
+        }
+        return None;
+    }
     let (name, sig) = label(slot);
     let head = Rect::from_min_size(rect.min + vec2(12.0, 11.0), vec2(width - 24.0, 24.0));
     widgets::paint_tile(p, Rect::from_min_size(head.min, Vec2::splat(24.0)), icon(slot), sig.tile, sig.color);
@@ -276,67 +503,19 @@ fn card(
             }
         }
         SlotKind::Layers { layers } => {
-            let mut y = body.top();
-            for (k, l) in layers.iter().enumerate() {
-                let r = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), 30.0));
+            let mut hovered = None;
+            for k in 0..layers.len() {
+                let r = Rect::from_min_size(pos2(body.left(), body.top() + 37.0 * k as f32), vec2(body.width(), 30.0));
                 let lr = ui.interact(r, ui.scope_id().with(("layer", &id, k)), Sense::click());
-                let p = ui.painter();
-                p.rect_filled(r, 8.0, if lr.hovered() { theme::RAISED_HOVER } else { theme::HOVER });
-                p.rect_filled(
-                    Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), Vec2::splat(10.0)),
-                    3.0,
-                    layer_color(k),
-                );
-                let name = theme::text_max(
-                    p,
-                    pos2(r.left() + 28.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    &l.name,
-                    13.5,
-                    600.0,
-                    theme::TEXT,
-                    80.0,
-                );
-                let range = format!("{} to {}", widgets::note_name(l.keys[0]), widgets::note_name(l.keys[1]));
-                let rr = theme::text(
-                    p,
-                    pos2(r.right() - 10.0, r.center().y),
-                    Align2::RIGHT_CENTER,
-                    &range,
-                    12.5,
-                    400.0,
-                    theme::TEXT2,
-                );
-                let what = l.chain.first().map_or("Empty".to_string(), |s| label(s).0);
-                let max = rr.left() - name.right() - 16.0;
-                theme::text_max(
-                    p,
-                    pos2(name.right() + 8.0, r.center().y),
-                    Align2::LEFT_CENTER,
-                    &what,
-                    12.5,
-                    400.0,
-                    theme::TEXT3,
-                    max,
-                );
+                if lr.hovered() {
+                    hovered = Some(k);
+                }
                 if lr.clicked() {
                     *selected = Some(id.clone());
                 }
-                y += 37.0;
             }
-            let zone = Rect::from_min_size(pos2(body.left(), y), vec2(body.width(), 28.0));
-            let r =
-                widgets::region(ui, zone, |ui| widgets::drop_zone(ui, zone.size(), "Drop an instrument to layer it"));
-            if let Some(slot) = r.dnd_release_payload::<Drag>().and_then(|d| slot_for(&d, ids)) {
-                let lo = layers.last().map_or(0, |l| l.keys[1].saturating_add(1).min(127));
-                layers.push(Layer {
-                    name: format!("Layer {}", layers.len() + 1),
-                    keys: [lo, 127],
-                    chain: vec![slot],
-                    ..Default::default()
-                });
-                out.changed = true;
-            }
+            let rows: Vec<Row> = layers.iter().map(Row::of).collect();
+            layer_rows(p, body, &rows, hovered);
         }
         SlotKind::Preset { preset } => {
             theme::text(p, body.left_top(), Align2::LEFT_TOP, "Patch inside this one", 12.5, 400.0, theme::TEXT3);
@@ -771,4 +950,47 @@ fn instrument_card(ui: &mut Ui, instrument: &mut Option<String>, presets: &[Stri
         }
     });
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use backline_model::Preset;
+
+    fn fits(chain: &[&str], drag: Drag) -> Fits {
+        let mut project = Project::new("/tmp".into());
+        project.presets.insert("Me".into(), Preset::default());
+        let chain: Vec<Slot> = chain.iter().map(|p| Slot::device(p, p)).collect();
+        Fits::new(&project, "Me", &chain, Some(&drag))
+    }
+
+    #[test]
+    fn devices_go_where_they_get_what_they_take() {
+        let dev = |id: &str| Drag::Device(id.into());
+        let edges = |f: &Fits, n: usize| (0..=n).map(|i| f.edge(i)).collect::<Vec<_>>();
+        assert_eq!(edges(&fits(&[], dev("room_reverb")), 0), [true]);
+        assert_eq!(edges(&fits(&["mono_synth"], dev("velocity")), 1), [true, false]);
+        assert_eq!(edges(&fits(&["mono_synth"], dev("room_reverb")), 1), [false, true]);
+        assert_eq!(edges(&fits(&["mono_synth"], dev("stage_piano")), 1), [false, false]);
+        // The patch's ends follow the chain: an instrument can lead an audio patch.
+        assert_eq!(edges(&fits(&["room_reverb"], dev("stage_piano")), 1), [true, false]);
+        assert_eq!(edges(&fits(&["velocity"], dev("stage_piano")), 1), [false, true]);
+        assert_eq!(edges(&fits(&["mono_synth"], Drag::Preset("Me".into())), 1), [false, false]);
+    }
+
+    #[test]
+    fn instruments_stack_on_instruments() {
+        let f = fits(&["mono_synth", "room_reverb"], Drag::Device("stage_piano".into()));
+        let synth = Slot::device("s", "mono_synth");
+        assert_eq!(f.stacks(0, &synth), Some("Stage Piano"));
+        assert_eq!(f.stacks(1, &Slot::device("r", "room_reverb")), None);
+        assert_eq!(fits(&["mono_synth"], Drag::Device("velocity".into())).stacks(0, &synth), None);
+
+        let mut ids = vec!["s".to_string()];
+        let mut slot = synth.clone();
+        stack(&mut slot, Slot::device("p", "stage_piano"), &mut ids);
+        let SlotKind::Layers { layers } = &slot.kind else { panic!("not a rack") };
+        assert_eq!(layers.iter().map(|l| (l.keys, l.chain.len())).collect::<Vec<_>>(), [([0, 127], 1), ([0, 127], 1)]);
+        assert_eq!(layers.first().and_then(|l| l.chain.first()), Some(&synth));
+    }
 }

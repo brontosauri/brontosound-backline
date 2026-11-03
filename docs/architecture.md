@@ -24,9 +24,10 @@ Each crate depends only on crates above it in this table. From Soundcraft (git d
    with the running one: changed values become parameter messages; a new or moved device
    rebuilds that instance only. Instances are built on the UI thread and moved to the audio
    thread.
-3. Every preset of the project is a live instance, so a preset change on stage is instant. An
-   instance processes only while it plays or rings out (a few seconds of tail), so idle presets cost
-   nothing.
+3. Every preset is a live instance for its editor, plus one per input that preset blocks play it
+   from, so a preset change on stage is instant and inputs never share notes, knobs or outputs.
+   An instance processes only while it plays or rings out (a few seconds of tail), so idle
+   instances cost nothing.
 4. The song (with scenes expanded) becomes a list of timed items. The audio thread plays it:
    preset blocks switch what each input bus feeds, clips render into their player instances.
 

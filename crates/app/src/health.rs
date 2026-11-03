@@ -2,7 +2,7 @@
 //! Written for musicians: what is wrong, which songs it affects, where to fix it.
 
 use crate::{App, Page};
-use backline_engine::{audio_player_key, chain_flow, midi_player_key, preset_key};
+use backline_engine::{audio_player_key, chain_flow, midi_player_key, preset_flow, preset_key};
 use backline_model::{ALL_INPUTS, BlockKind, Project, Slot, SlotKind, flatten, walk};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -55,6 +55,8 @@ struct Uses {
     midi_players: BTreeSet<String>,
     /// Input bus → songs playing from it.
     inputs: BTreeMap<String, BTreeSet<String>>,
+    /// (output bus, preset) of preset blocks.
+    outputs: BTreeSet<(String, String)>,
     /// Clip → songs using it.
     clips: BTreeMap<String, BTreeSet<String>>,
 }
@@ -73,6 +75,7 @@ fn uses(app: &App) -> Uses {
                     BlockKind::Preset(x) => {
                         u.presets.insert(x.name.clone());
                         u.inputs.entry(x.input.clone()).or_default().insert(name.clone());
+                        u.outputs.insert((x.output.clone(), x.name.clone()));
                     }
                     BlockKind::Audio(x) => {
                         u.audio_players.insert(x.player.clone());
@@ -223,9 +226,20 @@ pub(crate) fn check(app: &mut App) -> Health {
 
     // Outputs.
     let mut outs = BTreeSet::new();
-    for name in &u.presets {
-        if let Some(x) = p.presets.get(name) {
-            outs.insert(x.output.clone());
+    let midi_ok = |bus: &str| {
+        settings.midi_output(bus).is_some_and(|m| {
+            engine.midi_outputs().iter().any(|o| o.connected && !m.port.is_empty() && o.name.contains(m.port.as_str()))
+        })
+    };
+    for (bus, name) in &u.outputs {
+        if !preset_flow(p, name).is_some_and(|f| f.1) {
+            outs.insert(bus.clone());
+        } else if !midi_ok(bus) {
+            h.fail(
+                format!("The patch {name} sends notes to {bus}, which isn't connected"),
+                "Plug in the device, or set up the MIDI output in Settings.".into(),
+                settings_page,
+            );
         }
     }
     for name in &u.audio_players {
@@ -237,18 +251,12 @@ pub(crate) fn check(app: &mut App) -> Health {
         if let Some(x) = p.midi_players.get(name) {
             if x.instrument.is_some() {
                 outs.insert(x.output.clone());
-            } else {
-                let port = settings.midi_output(&x.output).map(|m| m.port.clone());
-                let ok = port.as_ref().is_some_and(|port| {
-                    engine.midi_outputs().iter().any(|o| o.connected && o.name.contains(port.as_str()))
-                });
-                if !ok {
-                    h.fail(
-                        format!("The MIDI player {name} sends notes to {}, which isn't connected", x.output),
-                        "Plug in the device, or set up the MIDI output in Settings.".into(),
-                        settings_page,
-                    );
-                }
+            } else if !midi_ok(&x.output) {
+                h.fail(
+                    format!("The MIDI player {name} sends notes to {}, which isn't connected", x.output),
+                    "Plug in the device, or set up the MIDI output in Settings.".into(),
+                    settings_page,
+                );
             }
         }
     }
