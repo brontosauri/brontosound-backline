@@ -303,8 +303,8 @@ fn loops_and_crossfades_match_decent_sampler() {
 fn long_samples_stream_from_disk() {
     let lib = Lib::new("stream");
     let n = HEAD + 3 * RING;
-    // A ramp that repeats, so every frame's value is exact in f32.
-    let v: Vec<f32> = (0..n).map(|i| (i % 4096) as f32 / 4096.0).collect();
+    // A ramp that repeats, quiet enough to stay under the limiter.
+    let v: Vec<f32> = (0..n).map(|i| (i % 4096) as f32 / 16_384.0).collect();
     wav(&lib.0.join("Samples/long.wav"), 2, 24, &v, None);
     let id = lib.preset("stream", r#"<groups><group><sample path="Samples/long.wav" rootNote="60"/></group></groups>"#);
     let mut p = instrument(&id);
@@ -312,7 +312,7 @@ fn long_samples_stream_from_disk() {
     let [l, _] = render(p.as_mut(), &[(0.0, [ON, 60, 127])], secs + 0.1, true);
     let bad: Vec<(u64, f32)> = (HEAD - 100..n - 10)
         .step_by(97)
-        .filter(|i| !close(l[*i as usize], (i % 4096) as f32 / 4096.0 * CENTER, 1e-4))
+        .filter(|i| !close(l[*i as usize], (i % 4096) as f32 / 16_384.0 * CENTER, 1e-4))
         .map(|i| (i, l[i as usize] / CENTER))
         .collect();
     assert!(
@@ -368,11 +368,11 @@ fn triggers_chokes_and_the_pedal() {
 #[test]
 fn controls_and_midi_drive_bindings() {
     let lib = Lib::new("controls");
-    lib.dc("dc.wav", 0.5);
+    lib.dc("dc.wav", 0.1);
     let id = lib.preset(
         "controls",
         r#"<ui><tab name="main">
-            <labeled-knob x="0" y="0" width="40" height="40" label="Level" minValue="0" maxValue="10" value="5">
+            <labeled-knob x="0" y="0" width="40" height="40" label="Level" minValue="0" maxValue="10" value="2.5">
               <binding type="amp" level="instrument" parameter="AMP_VOLUME" translation="linear" translationOutputMin="0" translationOutputMax="2"/>
             </labeled-knob>
             <menu x="0" y="60" width="80" height="20" value="1">
@@ -389,8 +389,9 @@ fn controls_and_midi_drive_bindings() {
     assert_eq!(info.params[1].choices, ["Full", "Quiet"]);
     let mut p = instrument(&id);
     let level = |p: &mut Box<dyn Plugin>| {
-        let [l, _] = render(p.as_mut(), &[(0.0, [ON, 60, 127]), (0.02, [OFF, 60, 0])], 0.6, false);
-        at(&l, 0.01) / (0.5 * CENTER)
+        // Volumes glide for 10 ms or so.
+        let [l, _] = render(p.as_mut(), &[(0.0, [ON, 60, 127]), (0.2, [OFF, 60, 0])], 0.8, false);
+        at(&l, 0.15) / (0.1 * CENTER)
     };
     // Control values do not apply until set, as in Decent Sampler.
     assert!(close(level(&mut p), 1.0, 1e-4));
@@ -445,6 +446,127 @@ fn ids_are_relative_to_the_roots() {
     assert_eq!(crate::kind(&id), Some(crate::Kind::Instrument));
     assert!(crate::kind("ds:Nope/Missing.dspreset").is_none());
     let _: PathBuf = lib.0.clone();
+}
+
+#[test]
+fn effects_sit_where_decent_sampler_puts_them() {
+    let lib = Lib::new("effects");
+    lib.dc("dc.wav", 0.1);
+    let level = |body: &str| {
+        let id = lib.preset(&format!("e{}", body.len()), body);
+        let mut p = instrument(&id);
+        let [l, _] = render(p.as_mut(), &[(0.0, [ON, 60, 127])], 0.3, false);
+        at(&l, 0.2) / (0.1 * CENTER)
+    };
+    let dc = r#"<sample path="Samples/dc.wav" rootNote="60"/>"#;
+    let shaper = r#"<effects><effect type="wave_shaper" drive="4" outputLevel="1"/></effects>"#;
+    // Effects see each voice at half level; a shaper's bend shows which volumes come first.
+    let u = 0.05 * std::f32::consts::FRAC_1_SQRT_2;
+    let full = (4.0 * u).tanh() / u;
+    let halved_before = (2.0 * u).tanh() / u;
+    assert!(close(level(&format!("<groups><group>{dc}</group></groups>{shaper}")), full, 1e-3));
+    // `<groups>` volume acts after the instrument's effects, a group's before them...
+    let after = level(&format!(r#"<groups volume="0.5"><group>{dc}</group></groups>{shaper}"#));
+    assert!(close(after, 0.5 * full, 1e-3), "{after}");
+    let before = level(&format!(r#"<groups><group volume="0.5">{dc}</group></groups>{shaper}"#));
+    assert!(close(before, halved_before, 1e-3), "{before}");
+    // ...and after its own.
+    let own = level(&format!(r#"<groups><group volume="0.5">{dc}{shaper}</group></groups>"#));
+    assert!(close(own, 0.5 * full, 1e-3), "{own}");
+}
+
+#[test]
+fn controls_drive_effects() {
+    let lib = Lib::new("fxcontrols");
+    lib.dc("dc.wav", 0.1);
+    let id = lib.preset(
+        "fx",
+        r#"<ui><tab name="main"><button x="0" y="0" width="20" height="20" value="1">
+              <state name="Off"><binding type="effect" level="instrument" effectIndex="0" parameter="ENABLED" value="false"/></state>
+              <state name="On"><binding type="effect" level="instrument" effectIndex="0" parameter="ENABLED" value="true"/></state>
+            </button></tab></ui>
+          <groups><group><sample path="Samples/dc.wav" rootNote="60"/></group></groups>
+          <effects><effect type="gain" level="-20"/></effects>"#,
+    );
+    let mut p = instrument(&id);
+    let level = |p: &mut Box<dyn Plugin>| {
+        let [l, _] = render(p.as_mut(), &[(0.0, [ON, 60, 127]), (0.2, [OFF, 60, 0])], 0.8, false);
+        at(&l, 0.1) / (0.1 * CENTER)
+    };
+    let before = level(&mut p);
+    assert!(close(before, 0.1, 1e-3), "{before}");
+    assert!(p.set_param("control_1", 0.0));
+    let off = level(&mut p);
+    assert!(close(off, 1.0, 1e-3), "{off}");
+}
+
+#[test]
+fn plucked_strings_ring_like_decent_samplers() {
+    let lib = Lib::new("pluck");
+    // Pluck type 0 excites with a triangle only: no noise, so the output is exact.
+    let id = lib.preset(
+        "p",
+        r#"<groups><group attack="0" sustain="1" release="1"><oscillator waveform="pluck1" pluckType="0" damping="0"/></group></groups>"#,
+    );
+    let mut p = instrument(&id);
+    let [l, _] = render(p.as_mut(), &[(0.0, [ON, 45, 127])], 1.0, false);
+    // Silent until the burst comes round the string: a period at 110 Hz, as in the plug-in.
+    let onset = l.iter().position(|x| x.abs() > 1e-9).unwrap_or(0);
+    assert!((435..=436).contains(&onset), "{onset}");
+    // Each period keeps 0.9995 · 0.93^0.375 of the fundamental (measured: 0.97267).
+    let per = 48_000.0 / 110.0;
+    let rms = |k: f32| {
+        let s = &l[onset + (k * per) as usize..onset + ((k + 1.0) * per) as usize];
+        (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt()
+    };
+    let g = (rms(41.0) / rms(21.0)).powf(1.0 / 20.0);
+    assert!(close(g, 0.972_67, 1e-3), "{g}");
+}
+
+#[test]
+fn impulse_responses_convolve_without_latency() {
+    let lib = Lib::new("conv");
+    let mut imp = vec![0.0; 24_000];
+    imp[0] = 1.0;
+    wav(&lib.0.join("Samples/imp.wav"), 1, 32, &imp, None);
+    // A tap past the first partition too.
+    let mut ir = vec![0.0; 3000];
+    ir[0] = 0.8;
+    ir[2500] = -0.4;
+    wav(&lib.0.join("Samples/ir.wav"), 1, 32, &ir, None);
+    let id = lib.preset(
+        "c",
+        r#"<groups><group><sample path="Samples/imp.wav" rootNote="60"/></group></groups>
+           <effects><effect type="convolution" irFile="Samples/ir.wav" mix="1"/></effects>"#,
+    );
+    let mut p = instrument(&id);
+    // The disk thread builds the engine once the response is in.
+    std::thread::sleep(Duration::from_millis(300));
+    let [l, _] = render(p.as_mut(), &[(0.0, [ON, 60, 127])], 0.2, false);
+    let x = |i: usize| l[i] / CENTER;
+    // A quarter of the plain convolution, as in the plug-in.
+    assert!(close(x(0), 0.2, 1e-4) && close(x(2500), -0.1, 1e-4), "{} {}", x(0), x(2500));
+    assert!(x(1).abs() < 1e-5 && x(1500).abs() < 1e-5 && x(2501).abs() < 1e-5);
+}
+
+#[test]
+fn the_limiter_and_the_voice_count() {
+    let lib = Lib::new("limit");
+    lib.dc("loud.wav", 1.0);
+    lib.dc("soft.wav", 0.001);
+    let id = lib
+        .preset("l", r#"<groups><group><sample path="Samples/loud.wav" rootNote="60" volume="8"/></group></groups>"#);
+    let mut p = instrument(&id);
+    let [l, _] = render(p.as_mut(), &[(0.0, [ON, 60, 127])], 0.5, false);
+    // JUCE's limiter: 4:1 over -10 dB, then 3.75 dB of makeup, never past full scale.
+    assert!(l.iter().all(|x| x.abs() <= 1.0));
+    assert!(close(at(&l, 0.4), 0.842, 2e-3), "{}", at(&l, 0.4));
+    // A note past 100 voices cuts the oldest.
+    let id = lib.preset("v", r#"<groups><group><sample path="Samples/soft.wav" rootNote="60" loNote="0" hiNote="127" pitchKeyTrack="0"/></group></groups>"#);
+    let mut p = instrument(&id);
+    let notes: Vec<(f32, [u8; 3])> = (0..101u8).map(|k| (f32::from(k) * 0.001, [ON, k, 127])).collect();
+    let [l, _] = render(p.as_mut(), &notes, 0.3, false);
+    assert!(close(at(&l, 0.25) / (0.001 * CENTER), 100.0, 0.01), "{}", at(&l, 0.25) / (0.001 * CENTER));
 }
 
 fn flac_bytes(frames: &[f32]) -> Vec<u8> {

@@ -202,6 +202,7 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
             let kind = args.get("kind").and_then(Value::as_str);
             let mut all = backline_devices::builtins();
             all.extend(backline_devices::external());
+            all.extend(backline_devices::decent::entries());
             let all: Vec<_> = all
                 .into_iter()
                 .filter(|e| {
@@ -381,6 +382,7 @@ pub fn state(a: &mut App) -> Value {
     json!({
         "app": brand::NAME, "project": project, "ui": ui, "transport": transport, "live": live,
         "ready": health.ready(), "problems": health.problems().map(|c| &c.what).collect::<Vec<_>>(),
+        "warnings": health.warnings().map(|c| &c.what).collect::<Vec<_>>(),
     })
 }
 

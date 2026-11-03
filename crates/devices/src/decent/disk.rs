@@ -3,9 +3,11 @@
 //! that loop or are short, and other formats, load whole.
 //!
 //! One background thread does all file reading. Voices on the audio thread talk to it through
-//! atomics only: a voice asks for frames from its [`Slot`], the thread fills the slot's ring.
+//! atomics only: a voice asks for frames from its [`Slot`], the thread fills the slot's ring. It
+//! also builds the convolution engines (`conv`).
 
 use super::archive::{self, Opened, Region};
+use super::conv::{self, IrSlot};
 use super::flac::{Flac, is_flac};
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -416,20 +418,22 @@ impl Slot {
     }
 }
 
-/// An instrument's files and one stream slot per voice.
+/// An instrument's files, one stream slot per voice and one engine slot per convolution effect.
 pub(crate) struct Pool {
     /// Unique for the life of the program: names the pool's decoders on the disk thread.
     id: u64,
     pub files: Vec<Arc<SampleFile>>,
     pub slots: Vec<Slot>,
+    pub irs: Vec<Arc<IrSlot>>,
 }
 
 impl Pool {
-    pub(crate) fn new(files: Vec<Arc<SampleFile>>, voices: usize) -> Arc<Pool> {
+    pub(crate) fn new(files: Vec<Arc<SampleFile>>, voices: usize, irs: usize) -> Arc<Pool> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let streams = files.iter().any(|f| !f.whole);
         let slots = if streams { (0..voices).map(|_| Slot::new()).collect() } else { Vec::new() };
-        let pool = Arc::new(Pool { id: NEXT.fetch_add(1, Ordering::Relaxed), files, slots });
+        let irs = (0..irs).map(|_| Arc::new(IrSlot::default())).collect();
+        let pool = Arc::new(Pool { id: NEXT.fetch_add(1, Ordering::Relaxed), files, slots, irs });
         let d = disk();
         lock(&d.pools).push(Arc::downgrade(&pool));
         for f in &pool.files {
@@ -518,6 +522,9 @@ fn run(jobs: Receiver<Arc<SampleFile>>) {
         for pool in &pools {
             for (i, slot) in pool.slots.iter().enumerate() {
                 busy |= feed(slot, (pool.id, i), pool, &mut readers);
+            }
+            for ir in &pool.irs {
+                busy |= conv::tend(ir, &pool.files);
             }
         }
         readers.flac.retain(|(id, _), _| pools.iter().any(|p| p.id == *id));
@@ -670,7 +677,7 @@ mod tests {
         let p = dir.join("long.wav");
         wav(&p, 1, 32, &frames, None);
         let f = file(&p, HEAD, false, false);
-        let pool = Pool::new(vec![f], 1);
+        let pool = Pool::new(vec![f], 1, 0);
         let slot = pool.slots.first().unwrap();
         let wait = |cond: &dyn Fn() -> bool| {
             for _ in 0..2000 {

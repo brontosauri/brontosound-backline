@@ -3,7 +3,6 @@ use serde_json::json;
 use std::sync::{Arc, Mutex};
 
 fn demo_app(tag: &str) -> (App, PathBuf) {
-    settings_off();
     let dir = std::env::temp_dir().join(format!("backline-app-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     demo::write(&dir).unwrap();
@@ -12,18 +11,11 @@ fn demo_app(tag: &str) -> (App, PathBuf) {
     (App::open(&dir, settings, engine).unwrap(), dir)
 }
 
-/// Tests must not touch the real settings file.
-fn settings_off() {
-    assert_eq!(
-        std::env::var_os("BACKLINE_SETTINGS").as_deref(),
-        Some(std::ffi::OsStr::new("")),
-        "run tests with BACKLINE_SETTINGS="
-    );
-}
-
 #[test]
 fn demo_opens_with_only_hardware_problems() {
     let (mut app, dir) = demo_app("health");
+    // Apps save settings only where they are told to.
+    assert!(app.settings_file.is_none());
     assert_eq!(app.ui.setlist.as_deref(), Some("Tonight"));
     assert_eq!(app.ui.song.as_deref(), Some("Opening"));
     let h = app.health().clone();

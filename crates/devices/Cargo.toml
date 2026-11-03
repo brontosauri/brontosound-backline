@@ -16,6 +16,8 @@ soundcraft-audio-io.workspace = true
 # FLAC samples stream through the decoder Soundcraft uses; `.dslibrary` archives inflate.
 symphonia = { version = "0.6", default-features = false, features = ["flac"] }
 miniz_oxide = "0.8"
+# The convolution effect (the FFT Soundcraft uses).
+rustfft = "6.4"
 
 [lints]
 workspace = true

@@ -575,9 +575,7 @@ pub(crate) fn params(
         widgets::tile(ui, icon(slot), sig.tile, sig.color, 28.0);
         ui.label(theme::t(&name, 16.0, 650.0));
         if let SlotKind::Device { plugin, .. } = &slot.kind {
-            let detail = backline_devices::external()
-                .into_iter()
-                .find(|e| &e.id == plugin)
+            let detail = backline_devices::entry_of(plugin)
                 .map_or("Built in".to_string(), |e| format!("{} {}", e.vendor, e.format));
             widgets::label(ui, &detail);
         }

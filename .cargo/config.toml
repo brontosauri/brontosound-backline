@@ -1,3 +1,0 @@
-[env]
-# Tests and tools run from cargo never touch the user's settings file.
-BACKLINE_SETTINGS = ""

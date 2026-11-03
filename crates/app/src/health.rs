@@ -21,6 +21,8 @@ pub struct Health {
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub ok: bool,
+    /// A problem that doesn't touch the show (a patch no song plays).
+    pub warn: bool,
     pub what: String,
     /// What to do about it (empty when ok).
     pub fix: String,
@@ -30,19 +32,41 @@ pub struct Check {
 
 impl Health {
     pub fn ready(&self) -> bool {
-        self.checks.iter().all(|c| c.ok)
+        self.problems().next().is_none()
     }
 
+    /// What stands between the setlist and the show.
     pub fn problems(&self) -> impl Iterator<Item = &Check> {
-        self.checks.iter().filter(|c| !c.ok)
+        self.checks.iter().filter(|c| !c.ok && !c.warn)
+    }
+
+    pub fn warnings(&self) -> impl Iterator<Item = &Check> {
+        self.checks.iter().filter(|c| c.warn)
     }
 
     fn ok(&mut self, what: String) {
-        self.checks.push(Check { ok: true, what, fix: String::new(), page: None });
+        self.checks.push(Check { ok: true, warn: false, what, fix: String::new(), page: None });
     }
 
     fn fail(&mut self, what: String, fix: String, page: Option<Page>) {
-        self.checks.push(Check { ok: false, what, fix, page });
+        self.checks.push(Check { ok: false, warn: false, what, fix, page });
+    }
+
+    fn warn(&mut self, what: String, fix: String, page: Option<Page>) {
+        self.checks.push(Check { ok: false, warn: true, what, fix, page });
+    }
+}
+
+/// Whether device `id` is on this machine (`externals`: the plug-ins found).
+fn loads(id: &str, externals: &[backline_devices::Entry]) -> bool {
+    backline_devices::kind(id).is_some() && (!backline_devices::is_external(id) || externals.iter().any(|e| e.id == id))
+}
+
+/// A device's name for musicians.
+fn device_name(id: &str) -> String {
+    match id.strip_prefix(backline_devices::decent::ID_PREFIX) {
+        Some(path) => std::path::Path::new(path).file_stem().map_or(path.into(), |s| s.to_string_lossy().into_owned()),
+        None => backline_devices::entry_of(id).map_or_else(|| id.to_string(), |e| e.name),
     }
 }
 
@@ -339,10 +363,9 @@ pub(crate) fn check(app: &mut App) -> Health {
     }
     let mut working = 0;
     for id in &used_plugins {
-        let found = backline_devices::kind(id).is_some()
-            && (!backline_devices::is_external(id) || externals.iter().any(|e| &e.id == id));
-        if let Some(path) = id.strip_prefix(backline_devices::decent::ID_PREFIX) {
-            let name = std::path::Path::new(path).file_stem().map_or(path.into(), |s| s.to_string_lossy());
+        let found = loads(id, &externals);
+        if id.starts_with(backline_devices::decent::ID_PREFIX) {
+            let name = device_name(id);
             if !found {
                 h.fail(
                     format!("The instrument {name} isn't in your library folders"),
@@ -382,6 +405,25 @@ pub(crate) fn check(app: &mut App) -> Health {
     h.plugins = (working, used_plugins.len());
     if working == used_plugins.len() && working > 0 {
         h.ok(format!("All {working} plug-ins load"));
+    }
+    // Patches no song plays: what keeps them from loading is a warning.
+    for (name, x) in &p.presets {
+        if u.presets.contains(name) {
+            continue;
+        }
+        let mut ids = BTreeSet::new();
+        plugins_in(&x.chain, &mut ids);
+        let problem = match ids.iter().find(|id| !loads(id, &externals)) {
+            Some(id) => Some(format!("{} isn't on this computer", device_name(id))),
+            None => engine.errors().get(&preset_key(name)).cloned(),
+        };
+        if let Some(what) = problem {
+            h.warn(
+                format!("The patch {name} can't play: {what}"),
+                "No song in the setlist uses it.".into(),
+                Some(Page::Instruments),
+            );
+        }
     }
 
     // Surfaces: a controller for every surface whose controls are bound.

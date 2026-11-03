@@ -77,7 +77,10 @@ fn serve_mcp(dir: Option<PathBuf>, audio: bool) -> Result<(), String> {
     let settings = load_settings();
     let dir = project_dir(dir, settings.last_project.clone())?;
     let engine = if audio { Engine::new(&settings) } else { Engine::offline(&settings) };
-    let app = Arc::new(Mutex::new(App::open(&dir, settings, engine)?));
+    let mut app = App::open(&dir, settings, engine)?;
+    app.settings_file = settings_path();
+    app.save_settings();
+    let app = Arc::new(Mutex::new(app));
     mcp::serve_stdio(&app);
     app.lock().map_err(|e| e.to_string())?.save();
     Ok(())
@@ -109,7 +112,7 @@ fn desktop(arg: Option<PathBuf>) -> Result<(), String> {
     let dir = project_dir(arg, settings.last_project.clone())?;
     let engine = Engine::new(&settings);
     let mcp_port = settings.mcp_port;
-    let app = match App::open(&dir, settings.clone(), engine) {
+    let mut app = match App::open(&dir, settings.clone(), engine) {
         Ok(app) => app,
         Err(e) => {
             log::error!("{e}; opening the demo instead");
@@ -117,6 +120,8 @@ fn desktop(arg: Option<PathBuf>) -> Result<(), String> {
             App::open(&demo, settings.clone(), Engine::new(&settings))?
         }
     };
+    app.settings_file = settings_path();
+    app.save_settings();
     let app = Arc::new(Mutex::new(app));
     let services = backline_ui::Services {
         pick_folder: Some(Box::new(|title: &str| rfd::FileDialog::new().set_title(title).pick_folder())),

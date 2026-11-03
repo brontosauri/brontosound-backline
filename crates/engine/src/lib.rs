@@ -121,9 +121,13 @@ pub struct Engine {
     /// Bus index → instance playing on it.
     slots: BTreeMap<usize, usize>,
     audition: Option<usize>,
+    /// The device the browser previews.
+    preview: Option<String>,
 }
 
 const QUEUE: usize = 4096;
+/// Instance key of the browser's preview.
+const PREVIEW: &str = "preview";
 
 impl Engine {
     /// Starts audio and MIDI.
@@ -173,6 +177,7 @@ impl Engine {
             errors: BTreeMap::new(),
             slots: BTreeMap::new(),
             audition: None,
+            preview: None,
         }
     }
 
@@ -247,6 +252,48 @@ impl Engine {
     pub fn midi(&self, key: &str, msg: [u8; 3]) {
         if let Some(&inst) = self.keys.get(key) {
             self.send(Msg::Midi { inst, msg });
+        }
+    }
+
+    /// Plays instrument `device` on its own, out of Master: the browser's preview. `None`
+    /// removes it.
+    pub fn preview(&mut self, settings: &Settings, device: Option<&str>) {
+        self.preview = device.map(String::from);
+        match device {
+            Some(id) => {
+                let spec = self.preview_spec(settings, id);
+                self.apply(PREVIEW, spec, false);
+            }
+            None => self.remove(PREVIEW),
+        }
+    }
+
+    /// Plays a MIDI message into the preview.
+    pub fn preview_midi(&self, msg: [u8; 3]) {
+        self.midi(PREVIEW, msg);
+    }
+
+    fn preview_spec(&self, settings: &Settings, id: &str) -> Result<InstSpec, String> {
+        let dev = Dev {
+            owner: PREVIEW.into(),
+            slot: PREVIEW.into(),
+            plugin: id.into(),
+            kind: backline_devices::Kind::Instrument,
+            params: BTreeMap::new(),
+            state: None,
+            bypass: false,
+        };
+        let route = self.route(settings, backline_model::MASTER, false)?;
+        Ok(InstSpec { nodes: vec![Spec::Device(dev)], midi_in: true, midi_out: false, gain: 1.0, route })
+    }
+
+    fn remove(&mut self, key: &str) {
+        if let Some(i) = self.keys.remove(key) {
+            self.built.remove(&i);
+            self.meters.remove(&i);
+            self.errors.remove(key);
+            self.send(Msg::Instance(i, None));
+            self.generation += 1;
         }
     }
 
@@ -419,19 +466,17 @@ impl Engine {
             let spec = self.spec(project, settings, &key, &chain, None, db, false, Some(&p.output));
             wanted.push((key, spec, false));
         }
+        if let Some(id) = self.preview.clone() {
+            wanted.push((PREVIEW.to_string(), self.preview_spec(settings, &id), false));
+        }
         let keep: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
         for (key, spec, copy) in wanted {
             self.apply(&key, spec, copy);
         }
         let gone: Vec<(String, usize)> =
             self.keys.iter().filter(|(k, _)| !keep.contains(k)).map(|(k, i)| (k.clone(), *i)).collect();
-        for (k, i) in gone {
-            self.keys.remove(&k);
-            self.built.remove(&i);
-            self.meters.remove(&i);
-            self.errors.remove(&k);
-            self.send(Msg::Instance(i, None));
-            self.generation += 1;
+        for (k, _) in gone {
+            self.remove(&k);
         }
         for (name, p) in &project.presets {
             let owner = preset_key(name);

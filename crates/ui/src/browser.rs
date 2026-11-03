@@ -26,8 +26,9 @@ pub(crate) enum Footer {
 
 pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, footer: Footer) {
     egui::Panel::right("browser")
-        .exact_size(304.0)
-        .resizable(false)
+        .default_size(304.0)
+        .size_range(260.0..=720.0)
+        .resizable(true)
         .show_separator_line(false)
         .frame(Frame::new().inner_margin(Margin { left: 16, ..Margin::ZERO }))
         .show(ui, |ui| {
@@ -197,7 +198,7 @@ fn folder_row(
     open
 }
 
-/// A row that drags `drag` onto the page.
+/// A row that drags `drag` onto the page; true when clicked.
 #[allow(clippy::too_many_arguments)]
 fn item(
     ui: &mut Ui,
@@ -208,13 +209,13 @@ fn item(
     name: &str,
     meta: &str,
     check: bool,
-) {
+) -> bool {
     let id = egui::Id::unique(("browser_item", name, meta, depth));
-    ui.dnd_drag_source(id, drag, |ui| {
-        row(ui, depth, None, icon, Some(sig.0), sig.1, name, meta, theme::TEXT3, false, check);
-    })
-    .response
-    .on_hover_cursor(egui::CursorIcon::Grab);
+    let r = ui.dnd_drag_source(id, drag, |ui| {
+        row(ui, depth, None, icon, Some(sig.0), sig.1, name, meta, theme::TEXT3, false, check).clicked()
+    });
+    r.response.on_hover_cursor(egui::CursorIcon::Grab);
+    r.inner
 }
 
 fn files(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
@@ -439,12 +440,71 @@ fn library(ui: &mut Ui, dir: &Path, depth: usize, hit: &dyn Fn(&str) -> bool) {
     }
 }
 
-/// A Decent Sampler preset: an instrument to drag onto a chain.
+/// A Decent Sampler preset: an instrument to drag onto a chain; a click plays it.
 fn preset_row(ui: &mut Ui, depth: usize, path: &Path) {
     let sig = theme::INSTRUMENT;
     let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let drag = Drag::Device(backline_devices::decent::id_of(path));
-    item(ui, depth, drag, Icon::Keyboard, (sig.tile, sig.color), &name, "", false);
+    let id = backline_devices::decent::id_of(path);
+    if item(ui, depth, Drag::Device(id.clone()), Icon::Keyboard, (sig.tile, sig.color), &name, "", false) {
+        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("preview"), id));
+    }
+}
+
+/// Where the browser is in playing an instrument.
+pub(crate) struct Preview {
+    asked: f64,
+    /// When its notes began: once its samples were in.
+    from: Option<f64>,
+    sent: usize,
+    released: bool,
+}
+
+/// What a preview plays: (seconds, note), then holds.
+const PHRASE: [(f64, u8); 5] = [(0.0, 48), (0.12, 60), (0.24, 64), (0.36, 67), (0.48, 72)];
+const HOLD: f64 = 1.8;
+/// Seconds left to ring before the preview instance goes.
+const TAIL: f64 = 6.0;
+/// Longest wait for samples.
+const WAIT: f64 = 20.0;
+
+/// Starts the preview a click asked for and plays it on (call once per frame).
+pub(crate) fn preview(ctx: &egui::Context, app: &mut App, v: &mut View) {
+    let now = ctx.input(|i| i.time);
+    if let Some(id) = ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::unique("preview"))) {
+        app.engine.preview(&app.settings, Some(&id));
+        v.preview = Some((id, Preview { asked: now, from: None, sent: 0, released: false }));
+    }
+    let Some((id, p)) = &mut v.preview else { return };
+    if p.from.is_none() {
+        let loading =
+            id.starts_with(backline_devices::decent::ID_PREFIX) && backline_devices::decent::samples(id).loading > 0;
+        if !loading {
+            p.from = Some(now);
+        } else if now - p.asked > WAIT {
+            (p.from, p.sent, p.released) = (Some(now - HOLD), PHRASE.len(), true);
+        }
+    }
+    if let Some(from) = p.from {
+        let t = now - from;
+        while let Some((at, note)) = PHRASE.get(p.sent)
+            && *at <= t
+        {
+            app.engine.preview_midi([0x90, *note, 96]);
+            p.sent += 1;
+        }
+        if !p.released && t >= HOLD {
+            for (_, note) in PHRASE {
+                app.engine.preview_midi([0x80, note, 0]);
+            }
+            p.released = true;
+        }
+        if t >= HOLD + TAIL {
+            app.engine.preview(&app.settings, None);
+            v.preview = None;
+            return;
+        }
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(15));
 }
 
 /// Copies a patch picked in a library folder into the project (call once per frame).

@@ -3,14 +3,17 @@
 //!
 //! Device ids are `ds:` plus the preset's path relative to the project folder or a library
 //! folder (settings), so projects travel between machines. Presets inside `.dslibrary` files
-//! (zip archives) have the archive in their path: `ds:Organ.dslibrary/Organ/Organ.dspreset`. The preset's UI controls (knobs,
-//! buttons, menus) are the device's parameters. Its effects are left out: like any device,
-//! the instrument does one thing, and reverbs or delays go in the patch's chain.
+//! (zip archives) have the archive in their path: `ds:Organ.dslibrary/Organ/Organ.dspreset`.
+//! The preset's UI controls (knobs, buttons, menus) are the device's parameters. Its effects
+//! play too: they are part of how the library sounds.
 
 mod archive;
+mod conv;
 mod disk;
 mod flac;
 mod format;
+mod fx;
+mod osc;
 mod synth;
 
 pub use synth::DecentSampler;
@@ -115,6 +118,11 @@ fn entry(id: String, path: &Path) -> Entry {
     Entry { id, name, kind: Kind::Instrument, format: "Decent Sampler", vendor: vendor.unwrap_or_default() }
 }
 
+/// The entry of preset `id`, if it is on this machine.
+pub fn entry_of(id: &str) -> Option<Entry> {
+    resolve(id).map(|p| entry(id.to_string(), &p))
+}
+
 /// Whether a file name is a Decent Sampler preset.
 pub fn is_preset(name: &str) -> bool {
     name.to_lowercase().ends_with(".dspreset")
@@ -176,6 +184,7 @@ fn describe(id: &str, path: &Path, prog: &format::Program) -> &'static PluginInf
                 match c.unit {
                     format::Unit::Seconds => (Unit::Seconds, Taper::Linear, &[]),
                     format::Unit::Semitones => (Unit::Semitones, Taper::Linear, &[]),
+                    format::Unit::Hertz => (Unit::Hz, Taper::Linear, &[]),
                     format::Unit::None => (Unit::None, Taper::Linear, &[]),
                 }
             } else {
@@ -235,12 +244,20 @@ pub fn info(id: &str) -> Option<&'static PluginInfo> {
 /// its notes are silent.
 pub fn create(id: &str) -> Result<Box<dyn Plugin>, String> {
     let (info, prog) = parsed(id)?;
+    // Samples, then impulse responses (whole).
     let files = prog
         .files
         .iter()
         .map(|f| disk::file(&f.path, f.max_start.saturating_add(disk::HEAD), f.loops, f.maybe_loops))
+        .chain(prog.irs.iter().map(|p| disk::file(p, 0, true, false)))
         .collect();
-    let pool = disk::Pool::new(files, synth::VOICES);
+    let convolutions = prog
+        .effects
+        .iter()
+        .chain(prog.groups.iter().flat_map(|g| &g.effects))
+        .filter(|e| e.kind == Some(fx::Kind::Convolution))
+        .count();
+    let pool = disk::Pool::new(files, synth::SLOTS, convolutions);
     Ok(Box::new(DecentSampler::new(info, prog, pool)))
 }
 
@@ -254,9 +271,11 @@ pub struct Samples {
 
 pub fn samples(id: &str) -> Samples {
     let Ok((_, prog)) = parsed(id) else { return Samples::default() };
-    let mut s = Samples { total: prog.files.len(), ..Default::default() };
-    for f in &prog.files {
-        match disk::state(&f.path) {
+    let paths: Vec<&Path> =
+        prog.files.iter().map(|f| f.path.as_path()).chain(prog.irs.iter().map(PathBuf::as_path)).collect();
+    let mut s = Samples { total: paths.len(), ..Default::default() };
+    for p in paths {
+        match disk::state(p) {
             None => s.loading += 1,
             Some(Ok(())) => {}
             Some(Err(e)) => s.failed.push(e),

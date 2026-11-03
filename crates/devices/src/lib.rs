@@ -77,10 +77,10 @@ fn kind_of(is_instrument: bool) -> Kind {
     if is_instrument { Kind::Instrument } else { Kind::AudioEffect }
 }
 
-/// Devices found on this machine: Decent Sampler presets in the library folders, and external
-/// plugins found by the last scan (none until [`scan`] ran).
+/// Plug-ins found on this machine by the last scan (none until [`scan`] ran). Decent Sampler
+/// presets are files: [`decent::entries`].
 pub fn external() -> Vec<Entry> {
-    let mut out = decent::entries();
+    let mut out = Vec::new();
     for d in soundcraft_clap_host::cached().unwrap_or_default() {
         out.push(Entry { id: d.id, name: d.name, kind: kind_of(d.is_instrument), format: "CLAP", vendor: d.vendor });
     }
@@ -106,6 +106,14 @@ pub fn scan(extra: &[PathBuf]) -> Vec<Entry> {
         soundcraft_vst3_host::add_search_dir(dir);
     }
     external()
+}
+
+/// What a device id names, for showing it: a Decent Sampler preset or a plug-in found here.
+pub fn entry_of(id: &str) -> Option<Entry> {
+    if id.starts_with(decent::ID_PREFIX) {
+        return decent::entry_of(id);
+    }
+    external().into_iter().find(|e| e.id == id)
 }
 
 pub fn is_external(id: &str) -> bool {

@@ -532,6 +532,7 @@ dependencies = [
  "log",
  "miniz_oxide 0.8.9",
  "roxmltree",
+ "rustfft",
  "serde",
  "soundcraft-au-host",
  "soundcraft-audio-io",

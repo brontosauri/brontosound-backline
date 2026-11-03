@@ -4,7 +4,10 @@
 //! (`docs/decent-sampler.md`). The file is hostile input: unknown elements and attributes are
 //! ignored, numbers are clamped, nothing panics.
 
+use super::fx::{Kind as FxKind, Param as FxParam};
+use super::osc::Wave;
 use roxmltree::{Document, Node, ParsingOptions};
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 /// Biggest preset file we read.
@@ -31,6 +34,48 @@ pub(crate) struct Program {
     /// Round-robin length for zones without `seqLength`: the highest `seqPosition` of any
     /// round-robin zone in the instrument.
     pub seq_len: u32,
+    /// The instrument's effects, in order.
+    pub effects: Vec<Effect>,
+    /// Impulse response files: effects' `irFile` and the ones bindings switch to.
+    pub irs: Vec<PathBuf>,
+    pub lfos: Vec<Lfo>,
+}
+
+/// An effect as the preset sets it.
+#[derive(Debug, Clone)]
+pub(crate) struct Effect {
+    /// `None`: a type we don't play; it passes the sound through and keeps its place.
+    pub kind: Option<FxKind>,
+    pub params: Vec<(FxParam, f32)>,
+    pub enabled: bool,
+    pub tags: Vec<String>,
+    /// Index in [`Program::irs`].
+    pub ir: Option<u32>,
+}
+
+/// An oscillator playing over its group's keys instead of a sample.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Osc {
+    pub wave: Wave,
+    pub pluck_type: f32,
+    pub damping: f32,
+}
+
+/// A global LFO setting its bindings' targets.
+#[derive(Debug, Clone)]
+pub(crate) struct Lfo {
+    pub wave: Wave,
+    pub rate: f32,
+    pub amount: f32,
+    /// Driven by the LFO's value, -1..1.
+    pub bindings: Vec<Binding>,
+}
+
+/// An effect: in a group's chain, or the instrument's (`group` `None`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FxRef {
+    pub group: Option<u32>,
+    pub index: u16,
 }
 
 #[derive(Debug, Clone)]
@@ -51,6 +96,7 @@ pub(crate) struct Group {
     pub mod_volume: f32,
     pub enabled: bool,
     pub tags: Vec<u32>,
+    pub effects: Vec<Effect>,
 }
 
 #[derive(Debug, Clone)]
@@ -146,6 +192,8 @@ pub(crate) struct Zone {
     pub silenced_by: Vec<u32>,
     /// `silencingMode="fast"` (the default): cut at once instead of releasing.
     pub fast_choke: bool,
+    /// Plays this oscillator instead of `file`.
+    pub osc: Option<Osc>,
 }
 
 /// What a binding drives.
@@ -163,6 +211,12 @@ pub(crate) enum Target {
     Env(Vec<u32>, Stage),
     GroupEnabled(Vec<u32>),
     TagEnabled(u32),
+    /// The instrument's pan, -1..1.
+    Pan,
+    Fx(Vec<FxRef>, FxParam),
+    /// Oscillators' pluck type and damping, for notes to come.
+    PluckType(Vec<u32>),
+    Damping(Vec<u32>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -253,6 +307,7 @@ pub(crate) enum Unit {
     None,
     Seconds,
     Semitones,
+    Hertz,
 }
 
 /// Leading number, like Decent Sampler reads it ("0.5dB" is 0.5).
@@ -432,6 +487,7 @@ pub(crate) fn parse(xml: &str, dir: &Path) -> Result<Program, String> {
         return Err("not a Decent Sampler preset".into());
     }
     let mut p = Program { volume: 1.0, ..Default::default() };
+    let irs = RefCell::new(Vec::new());
     let mut tag_names: Vec<String> = Vec::new();
     for tags in elements(root, "tags") {
         for t in elements(tags, "tag") {
@@ -481,7 +537,26 @@ pub(crate) fn parse(xml: &str, dir: &Path) -> Result<Program, String> {
                 mod_volume,
                 enabled: at("enabled").and_then(boolean).unwrap_or(true),
                 tags: group_tags,
+                effects: effects(group, dir, &irs),
             });
+            for o in elements(group, "oscillator") {
+                if p.zones.len() >= MAX_ZONES {
+                    break;
+                }
+                let Some(wave) = o.attribute("waveform").and_then(Wave::parse) else { continue };
+                let s = Scope { levels: [Some(o), Some(group), Some(groups)] };
+                let mut zone = zone(&s, g, u32::MAX, &mut |n| tag(&mut p, n));
+                // Oscillators stop at once unless told to release.
+                if s.get("release").is_none() {
+                    zone.env.release = 0.0;
+                }
+                zone.osc = Some(Osc {
+                    wave,
+                    pluck_type: clamp(s.num("pluckType"), 0.0, 1.0, 0.5),
+                    damping: clamp(s.num("damping"), 0.0, 1.0, 0.5),
+                });
+                p.zones.push(zone);
+            }
             for sample in elements(group, "sample") {
                 if p.zones.len() >= MAX_ZONES {
                     break;
@@ -518,7 +593,8 @@ pub(crate) fn parse(xml: &str, dir: &Path) -> Result<Program, String> {
             *s = true;
         }
     }
-    let ctx = Ctx { groups: &p.groups, sounding, tag: &tag_index };
+    p.effects = effects(root, dir, &irs);
+    let ctx = Ctx { groups: &p.groups, effects: &p.effects, sounding, tag: &tag_index, irs: &irs, dir };
     let mut controls = Vec::new();
     for ui in elements(root, "ui") {
         for tab in elements(ui, "tab") {
@@ -545,11 +621,65 @@ pub(crate) fn parse(xml: &str, dir: &Path) -> Result<Program, String> {
             }
         }
     }
+    let lfos: Vec<Lfo> = elements(root, "modulators")
+        .flat_map(|m| elements(m, "lfo"))
+        .take(64)
+        .map(|l| Lfo {
+            wave: l.attribute("shape").and_then(Wave::parse).filter(|w| *w != Wave::Pluck).unwrap_or(Wave::Sine),
+            rate: l.attribute("frequency").and_then(number).map_or(1.0, |v| v.clamp(0.0, 1000.0)),
+            amount: l.attribute("modAmount").and_then(number).map_or(1.0, |v| v.clamp(0.0, 1.0)),
+            bindings: bindings(l, &ctx),
+        })
+        .filter(|l| !l.bindings.is_empty())
+        .collect();
     p.controls = controls;
     p.cc = cc;
     p.keys = keys;
+    p.lfos = lfos;
+    p.irs = irs.into_inner();
     name_controls(&mut p.controls);
     Ok(p)
+}
+
+/// Most effects in a chain.
+const MAX_EFFECTS: usize = 64;
+
+/// The effects in `n`'s `<effects>`.
+fn effects(n: Node, dir: &Path, irs: &RefCell<Vec<PathBuf>>) -> Vec<Effect> {
+    elements(n, "effects")
+        .flat_map(|e| elements(e, "effect"))
+        .take(MAX_EFFECTS)
+        .map(|fx| Effect {
+            kind: fx.attribute("type").and_then(FxKind::parse),
+            // A value the plug-in can't read counts as 0.
+            params: fx
+                .attributes()
+                .filter_map(|a| Some((FxParam::attribute(a.name())?, number(a.value()).unwrap_or(0.0))))
+                .collect(),
+            enabled: fx.attribute("enabled").and_then(boolean).unwrap_or(true),
+            tags: fx
+                .attribute("tags")
+                .unwrap_or_default()
+                .split(',')
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect(),
+            ir: fx.attribute("irFile").filter(|f| !f.trim().is_empty()).map(|f| ir_index(irs, resolve(dir, f))),
+        })
+        .collect()
+}
+
+/// The index of impulse response `path`, added when new.
+fn ir_index(irs: &RefCell<Vec<PathBuf>>, path: PathBuf) -> u32 {
+    let mut v = irs.borrow_mut();
+    match v.iter().position(|p| *p == path) {
+        Some(i) => i as u32,
+        None => {
+            v.push(path);
+            v.len() as u32 - 1
+        }
+    }
 }
 
 fn zone(s: &Scope, group: u32, file: u32, tag: &mut dyn FnMut(Option<&str>) -> Vec<u32>) -> Zone {
@@ -640,14 +770,19 @@ fn zone(s: &Scope, group: u32, file: u32, tag: &mut dyn FnMut(Option<&str>) -> V
         tags: tag(s.get("tags")),
         silenced_by: tag(s.get("silencedByTags")),
         fast_choke: s.get("silencingMode").is_none_or(|m| !m.trim().eq_ignore_ascii_case("normal")),
+        osc: None,
     }
 }
 
 struct Ctx<'a> {
     groups: &'a [Group],
-    /// Groups that have samples: bindings to the others (oscillators) would do nothing.
+    /// The instrument's effects.
+    effects: &'a [Effect],
+    /// Groups that have samples or oscillators: bindings to the others would do nothing.
     sounding: Vec<bool>,
     tag: &'a dyn Fn(&str) -> Option<u32>,
+    irs: &'a RefCell<Vec<PathBuf>>,
+    dir: &'a Path,
 }
 
 /// The groups a group-level binding means: `groupIndex`/`position`, or every group with one of
@@ -668,43 +803,42 @@ fn binding_groups(b: Node, ctx: &Ctx) -> Vec<u32> {
     }
 }
 
-fn binding(b: Node, ctx: &Ctx) -> Option<Binding> {
-    // Effects belong in the patch's chain; other controls and modulators are not played.
-    let kind = b.attribute("type").unwrap_or("amp").trim().to_ascii_lowercase();
-    if !matches!(kind.as_str(), "amp" | "general") {
-        return None;
-    }
-    let level = b.attribute("level").unwrap_or("instrument").trim().to_ascii_lowercase();
-    let param = b.attribute("parameter")?.trim();
-    let all: Vec<u32> =
-        (0..ctx.groups.len() as u32).filter(|g| ctx.sounding.get(*g as usize).copied().unwrap_or(false)).collect();
-    let groups = || if level == "group" { binding_groups(b, ctx) } else { all.clone() };
-    let tag = || b.attribute("identifier").or_else(|| b.attribute("tags")).and_then(|t| (ctx.tag)(t));
-    let env = |stage| Some(Target::Env(groups(), stage));
-    let target = match param.to_ascii_uppercase().as_str() {
-        "AMP_VOLUME" | "GROUP_VOLUME" | "GLOBAL_VOLUME" => match level.as_str() {
-            "group" => Target::GroupVolume(groups()),
-            "tag" => Target::TagVolume(tag()?),
-            _ => Target::Volume,
-        },
-        "TAG_VOLUME" => Target::TagVolume(tag()?),
-        "TAG_ENABLED" => Target::TagEnabled(tag()?),
-        "ENABLED" if level == "tag" => Target::TagEnabled(tag()?),
-        "ENABLED" => Target::GroupEnabled(groups()),
-        "GLOBAL_TUNING" => Target::Tuning,
-        "GROUP_TUNING" => Target::GroupTuning(groups()),
-        "AMP_PAN" | "GROUP_PAN" | "PAN" if level == "group" => Target::GroupPan(groups()),
-        "AMP_VEL_TRACK" | "AMPVELTRACK" => Target::VelTrack(groups()),
-        "ENV_ATTACK" => env(Stage::Attack)?,
-        "ENV_DECAY" => env(Stage::Decay)?,
-        "ENV_SUSTAIN" => env(Stage::Sustain)?,
-        "ENV_RELEASE" => env(Stage::Release)?,
-        "ENV_ATTACK_CURVE" => env(Stage::AttackCurve)?,
-        "ENV_DECAY_CURVE" => env(Stage::DecayCurve)?,
-        "ENV_RELEASE_CURVE" => env(Stage::ReleaseCurve)?,
-        _ => return None,
+/// The effects an effect binding drives: by `effectIndex` (or `position`) in the instrument's
+/// chain or group `groupIndex`'s, or every effect there with one of its `tags`.
+fn fx_target(b: Node, ctx: &Ctx, level: &str, param: &str) -> Option<Target> {
+    let param = FxParam::binding(param)?;
+    let index = b.attribute("effectIndex").or_else(|| b.attribute("position")).and_then(number);
+    let wanted: Vec<&str> =
+        b.attribute("tags").unwrap_or_default().split(',').map(str::trim).filter(|t| !t.is_empty()).collect();
+    let pick = |group: Option<u32>, chain: &[Effect]| -> Vec<FxRef> {
+        chain
+            .iter()
+            .enumerate()
+            .filter(|(i, e)| match wanted.is_empty() {
+                true => index == Some(*i as f32),
+                false => e.tags.iter().any(|t| wanted.contains(&t.as_str())),
+            })
+            .map(|(i, _)| FxRef { group, index: i as u16 })
+            .collect()
     };
-    let translation = match b.attribute("translation").map(|t| t.trim().to_ascii_lowercase()) {
+    let refs: Vec<FxRef> = if level == "group" {
+        let groups: Vec<u32> = match b.attribute("groupIndex").and_then(number) {
+            Some(g) if g >= 0.0 => vec![g as u32],
+            _ => (0..ctx.groups.len() as u32).collect(),
+        };
+        groups
+            .into_iter()
+            .flat_map(|g| ctx.groups.get(g as usize).map(|x| pick(Some(g), &x.effects)).unwrap_or_default())
+            .collect()
+    } else {
+        pick(None, ctx.effects)
+    };
+    (!refs.is_empty()).then_some(Target::Fx(refs, param))
+}
+
+/// How a binding turns its source's value into its target's.
+fn translation(b: Node) -> Option<Translation> {
+    Some(match b.attribute("translation").map(|t| t.trim().to_ascii_lowercase()) {
         Some(t) if t == "linear" => Translation::Linear {
             lo: b.attribute("translationOutputMin").and_then(number).unwrap_or(0.0),
             hi: b.attribute("translationOutputMax").and_then(number).unwrap_or(1.0),
@@ -729,13 +863,70 @@ fn binding(b: Node, ctx: &Ctx) -> Option<Binding> {
         // Presets also write a fixed value as `value="true"`.
         None if b.attribute("value").is_some() => Translation::Fixed(fixed(b.attribute("value").unwrap_or_default())?),
         _ => Translation::Raw,
+    })
+}
+
+fn binding(b: Node, ctx: &Ctx) -> Option<Binding> {
+    let kind = b.attribute("type").unwrap_or("amp").trim().to_ascii_lowercase();
+    let level = b.attribute("level").unwrap_or("instrument").trim().to_ascii_lowercase();
+    let param = b.attribute("parameter")?.trim();
+    if kind == "effect" {
+        let target = fx_target(b, ctx, &level, param)?;
+        let translation = match target {
+            // A file to switch to: its index among the instrument's impulse responses.
+            Target::Fx(_, FxParam::Ir) => {
+                let path = b.attribute("translationValue").or_else(|| b.attribute("value"))?;
+                Translation::Fixed(ir_index(ctx.irs, resolve(ctx.dir, path)) as f32)
+            }
+            _ => translation(b)?,
+        };
+        let reversed = b.attribute("translationReversed").and_then(boolean).unwrap_or(false);
+        return Some(Binding { target, translation, reversed });
+    }
+    // Other kinds (UI controls driving each other, MIDI out...) are not played.
+    if !matches!(kind.as_str(), "amp" | "general") {
+        return None;
+    }
+    let all: Vec<u32> =
+        (0..ctx.groups.len() as u32).filter(|g| ctx.sounding.get(*g as usize).copied().unwrap_or(false)).collect();
+    let groups = || if level == "group" { binding_groups(b, ctx) } else { all.clone() };
+    let tag = || b.attribute("identifier").or_else(|| b.attribute("tags")).and_then(|t| (ctx.tag)(t));
+    let env = |stage| Some(Target::Env(groups(), stage));
+    let target = match param.to_ascii_uppercase().as_str() {
+        "AMP_VOLUME" | "GROUP_VOLUME" | "GLOBAL_VOLUME" => match level.as_str() {
+            "group" => Target::GroupVolume(groups()),
+            "tag" => Target::TagVolume(tag()?),
+            _ => Target::Volume,
+        },
+        "TAG_VOLUME" => Target::TagVolume(tag()?),
+        "TAG_ENABLED" => Target::TagEnabled(tag()?),
+        "ENABLED" if level == "tag" => Target::TagEnabled(tag()?),
+        "ENABLED" => Target::GroupEnabled(groups()),
+        "GLOBAL_TUNING" => Target::Tuning,
+        "GROUP_TUNING" => Target::GroupTuning(groups()),
+        "AMP_PAN" | "GROUP_PAN" | "PAN" if level == "group" => Target::GroupPan(groups()),
+        "AMP_PAN" | "GLOBAL_PAN" | "PAN" => Target::Pan,
+        "OSCILLATOR_PLUCK_TYPE" => Target::PluckType(groups()),
+        "OSCILLATOR_DAMPING" => Target::Damping(groups()),
+        "AMP_VEL_TRACK" | "AMPVELTRACK" => Target::VelTrack(groups()),
+        "ENV_ATTACK" => env(Stage::Attack)?,
+        "ENV_DECAY" => env(Stage::Decay)?,
+        "ENV_SUSTAIN" => env(Stage::Sustain)?,
+        "ENV_RELEASE" => env(Stage::Release)?,
+        "ENV_ATTACK_CURVE" => env(Stage::AttackCurve)?,
+        "ENV_DECAY_CURVE" => env(Stage::DecayCurve)?,
+        "ENV_RELEASE_CURVE" => env(Stage::ReleaseCurve)?,
+        _ => return None,
     };
+    let translation = translation(b)?;
     if let Target::GroupVolume(g)
     | Target::GroupTuning(g)
     | Target::GroupPan(g)
     | Target::VelTrack(g)
     | Target::Env(g, _)
-    | Target::GroupEnabled(g) = &target
+    | Target::GroupEnabled(g)
+    | Target::PluckType(g)
+    | Target::Damping(g) = &target
         && g.is_empty()
     {
         return None;
@@ -868,6 +1059,7 @@ fn unit_of(t: &Target) -> Unit {
     match t {
         Target::Env(_, Stage::Attack | Stage::Decay | Stage::Release) => Unit::Seconds,
         Target::Tuning | Target::GroupTuning(_) => Unit::Semitones,
+        Target::Fx(_, FxParam::Frequency) => Unit::Hertz,
         _ => Unit::None,
     }
 }
@@ -991,17 +1183,18 @@ mod tests {
           <midi><cc number="1"><binding type="amp" level="instrument" parameter="AMP_VOLUME" translation="table" translationTable="1,2; 0,0"/></cc></midi>
         </DecentSampler>"#;
         let p = parse(xml, Path::new("/")).unwrap();
-        // The reverb knob and the effect button drive effects, which belong in the patch's
-        // chain: no controls.
         let ids: Vec<&str> = p.controls.iter().map(|c| c.id.as_str()).collect();
-        assert_eq!(ids, ["pcm_attack", "release", "control_3"]);
+        assert_eq!(ids, ["pcm_attack", "release", "reverb", "control_4", "control_5"]);
         let attack = &p.controls[0];
         assert_eq!((attack.unit, attack.max), (Unit::Seconds, 10.0));
         // The binding to a group that does not exist is dropped.
         assert_eq!(p.controls[1].bindings.len(), 1);
         assert_eq!(p.controls[1].bindings[0].value(0.5, 0.0, 1.0), 5.0);
-        assert_eq!((p.controls[2].default, p.controls[2].max), (1.0, 1.0));
-        assert_eq!(p.controls[2].choices[0].1[0].value(0.0, 0.0, 1.0), 0.0);
+        let fx = vec![FxRef { group: None, index: 0 }];
+        assert_eq!(p.controls[2].bindings[0].target, Target::Fx(fx.clone(), FxParam::Wet));
+        assert_eq!(p.controls[3].choices[0].1[0].target, Target::Fx(fx, FxParam::Enabled));
+        assert_eq!((p.controls[4].default, p.controls[4].max), (1.0, 1.0));
+        assert_eq!(p.controls[4].choices[0].1[0].value(0.0, 0.0, 1.0), 0.0);
         let (n, b) = &p.cc[0];
         assert_eq!(*n, 1);
         assert_eq!(b[0].value(63.5, 0.0, 127.0), 1.0);

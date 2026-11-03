@@ -42,7 +42,8 @@ Each crate depends only on crates above it in this table. From Soundcraft (git d
 - **MIDI in**: midir callbacks push messages to the audio thread. **MIDI out**: a thread sends
   what MIDI players produce.
 - **Decent Sampler disk** (`ds-disk`): loads sample heads and streams the rest into each
-  voice's ring buffer; voices and the thread share only atomics.
+  voice's ring buffer; voices and the thread share only atomics. It also builds convolution
+  engines, which the audio thread swaps in through a lock it never waits on.
 
 ## Plugins
 

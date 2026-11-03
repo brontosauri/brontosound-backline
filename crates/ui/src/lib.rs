@@ -98,6 +98,8 @@ pub(crate) struct View {
     pub(crate) scroll: f32,
     /// The page drawn last frame.
     page: Option<Page>,
+    /// The instrument the browser is playing, by id.
+    pub(crate) preview: Option<(String, browser::Preview)>,
 }
 
 impl Default for View {
@@ -130,6 +132,7 @@ impl Default for View {
             timeline: (None, None),
             scroll: 0.0,
             page: None,
+            preview: None,
         }
     }
 }
@@ -163,6 +166,7 @@ impl Shell {
             self.view.picked = None;
         }
         shortcuts(ui, &mut app, &self.view);
+        browser::preview(ui.ctx(), &mut app, &mut self.view);
         let page = app.ui.page;
         if self.view.page != Some(page) {
             self.view.page = Some(page);

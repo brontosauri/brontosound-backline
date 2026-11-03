@@ -154,6 +154,8 @@ pub struct App {
     health: Option<Health>,
     /// Latest error to show the user.
     pub message: Option<String>,
+    /// Where settings are saved; `None` (the default): nowhere, for tests and tools.
+    pub settings_file: Option<PathBuf>,
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -185,6 +187,7 @@ impl App {
             clips: Vec::new(),
             health: None,
             message: None,
+            settings_file: None,
         };
         app.ui.setlist = app.project.meta.default_setlist.clone();
         app.ui.song = app.setlist_songs().first().cloned();
@@ -214,7 +217,7 @@ impl App {
         self.ui.song = self.setlist_songs().first().cloned().or_else(|| self.project.songs.keys().next().cloned());
         self.ui.preset = self.project.presets.keys().next().cloned();
         self.settings.last_project = Some(root.to_path_buf());
-        save_settings(&self.settings);
+        self.save_settings();
         self.engine.reload_clips();
         self.sync();
         self.engine.seek(0.0);
@@ -294,9 +297,16 @@ impl App {
         self.health = None;
     }
 
+    /// Writes the settings to [`App::settings_file`].
+    pub fn save_settings(&self) {
+        if let Some(path) = &self.settings_file {
+            save_settings(path, &self.settings);
+        }
+    }
+
     /// Settings changed: save them and apply. `audio` reopens the audio device.
     pub fn settings_changed(&mut self, audio: bool) {
-        save_settings(&self.settings);
+        self.save_settings();
         if audio {
             self.engine.restart(&self.settings);
         }
@@ -662,10 +672,9 @@ pub fn load_settings() -> Settings {
         .unwrap_or_default()
 }
 
-pub fn save_settings(s: &Settings) {
-    let Some(path) = settings_path() else { return };
+fn save_settings(path: &Path, s: &Settings) {
     let Ok(text) = serde_json::to_string_pretty(s) else { return };
-    let r = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(&path, text + "\n"));
+    let r = path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, text + "\n"));
     if let Err(e) = r {
         log::warn!("cannot save settings: {e}");
     }

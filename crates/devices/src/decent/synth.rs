@@ -1,21 +1,34 @@
 //! The instrument: plays a [`Program`] the way Decent Sampler 1.40 does, as measured against
 //! the plug-in (`docs/decent-sampler.md`): velocity curve, envelope shapes, round robins,
-//! loops, levels and pan law. A preset's effects are left out: effects go in the patch's chain.
+//! loops, levels, pan law, oscillators, effects and the output limiter.
+//!
+//! Signal path: each voice (halved, like the plug-in does) goes to its group's bus when the group
+//! has effects, else straight to the instrument's. A group bus runs its effects, then its
+//! group's volume; the instrument bus runs the instrument's effects, then `<groups>` volume, then
+//! the limiter.
 
 use super::disk::{Loaded, Pool, Slot};
 use super::format::{Binding, Env, Program, SeqMode, Stage, Target, Trigger, Zone};
+use super::fx::{Fx, Kind as FxKind, Limiter, Param as FxParam};
+use super::osc::{Pluck, Wave};
 use crate::common::{Events, Rng, Synth, run, sane_rate};
 use soundcraft_dsp::{Plugin, PluginInfo};
+use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
-/// Voices per instrument.
-pub(crate) const VOICES: usize = 96;
-/// Decent Sampler halves the mix; its output limiter adds 3.75 dB below its threshold.
-const OUTPUT_GAIN: f32 = 0.5 * 1.539_927;
+/// Voices sounding at once: a note past them cuts the oldest, as in the plug-in.
+pub(crate) const VOICES: usize = 100;
+/// Voice slots: cut voices fade out in the spare ones.
+pub(crate) const SLOTS: usize = VOICES + 8;
+/// The plug-in halves every voice.
+const VOICE_GAIN: f32 = 0.5;
 /// Shortest release, so cut notes don't click.
 const MIN_RELEASE: f32 = 0.002;
 /// Per-sample smoothing of level changes from controls.
 const SMOOTH: f32 = 0.002;
+/// Effects and LFOs advance in steps of this many frames.
+const STEP: usize = 64;
+
 /// Decent Sampler's curve at ±100, fitted to the plug-in's output (error below 0.0003): an
 /// exponential that lands on zero on time, blended with a little of the straight line.
 const CURVE_K: f32 = 4.696_56;
@@ -185,11 +198,15 @@ struct Voice {
     key: u8,
     /// The note-on it belongs to.
     serial: u64,
+    /// When it started: the oldest is cut first.
+    born: u64,
+    /// Cut to make room.
+    stolen: bool,
     /// Its key is down.
     held: bool,
     /// Its key is up but the sustain pedal holds it.
     sustained: bool,
-    /// Read position and step in frames of the file.
+    /// Read position and step in frames of the file; for oscillators, the step in cycles.
     pos: f64,
     step: f64,
     /// Pitch bend range, semitones.
@@ -198,12 +215,17 @@ struct Voice {
     end: u64,
     looping: Option<LoopRt>,
     gain: f32,
-    pan: (f32, f32),
-    /// Live level (group, tag, instrument), smoothed.
+    /// -100 (left) .. 100 (right), before the instrument's pan.
+    pan: f32,
+    /// Live level (group, tag), smoothed.
     live: f32,
     env: Envelope,
     /// Stream generation; 0 when it plays from memory only.
     generation: u32,
+    /// An oscillator instead of a sample: its wave, phase and noise state.
+    wave: Option<Wave>,
+    phase: f32,
+    noise: u32,
 }
 
 impl Voice {
@@ -213,6 +235,8 @@ impl Voice {
         group: 0,
         key: 0,
         serial: 0,
+        born: 0,
+        stolen: false,
         held: false,
         sustained: false,
         pos: 0.0,
@@ -221,10 +245,13 @@ impl Voice {
         end: 0,
         looping: None,
         gain: 0.0,
-        pan: (0.0, 0.0),
+        pan: 0.0,
         live: 0.0,
         env: Envelope::IDLE,
         generation: 0,
+        wave: None,
+        phase: 0.0,
+        noise: 1,
     };
 }
 
@@ -238,6 +265,8 @@ struct GroupLive {
     vel_track: Option<f32>,
     /// Attack, decay, sustain, release and their curves.
     env: [Option<f32>; 7],
+    pluck_type: Option<f32>,
+    damping: Option<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -253,6 +282,28 @@ pub(crate) fn velocity(v: u8) -> f32 {
     x as f32 / 16_383.0
 }
 
+/// An LFO's value at `phase`, -1..1.
+fn lfo(wave: Wave, phase: f32) -> f32 {
+    match wave {
+        Wave::Square => {
+            if phase < 0.5 {
+                1.0
+            } else {
+                -1.0
+            }
+        }
+        Wave::Saw => 1.0 - 2.0 * phase,
+        Wave::Triangle => {
+            if phase < 0.5 {
+                4.0 * phase - 1.0
+            } else {
+                3.0 - 4.0 * phase
+            }
+        }
+        _ => (TAU * phase).sin(),
+    }
+}
+
 pub struct DecentSampler {
     info: &'static PluginInfo,
     prog: Arc<Program>,
@@ -261,17 +312,32 @@ pub struct DecentSampler {
     max_block: usize,
     events: Events,
     voices: Vec<Voice>,
+    /// A plucked string per voice slot, when the preset plucks.
+    plucks: Vec<Pluck>,
     /// Control values, as in `prog.controls`, and whether each was set.
     values: Vec<f32>,
     touched: Vec<bool>,
     groups: Vec<GroupLive>,
     tags: Vec<TagLive>,
-    /// Instrument volume (linear) and tuning (semitones).
+    /// Instrument volume (linear), tuning (semitones) and pan (-1..1).
     volume: f32,
     tuning: f32,
-    mix: Vec<Vec<f32>>,
-    /// Live level of each group this block.
-    level: Vec<f32>,
+    pan: f32,
+    /// Stereo buses, two channels each: the instrument's, then one per group with effects.
+    buses: Vec<Vec<f32>>,
+    /// Per group: its bus (0: the instrument's).
+    bus_of: Vec<usize>,
+    /// The group of each bus after the first.
+    bus_group: Vec<u32>,
+    /// Per group: its volume acts after its effects. The plug-in does so for samples; for
+    /// oscillators it acts before, on each voice.
+    post: Vec<bool>,
+    /// Per bus: its volume, smoothed (group volume; `<groups>` volume for the first).
+    bus_level: Vec<f32>,
+    /// Per bus: its effects.
+    chains: Vec<Vec<Fx>>,
+    limiter: Limiter,
+    lfo_phase: Vec<f32>,
     cc: [u8; 128],
     down: [bool; 128],
     /// Per key: the note-on serial, velocity and random draws, for release samples.
@@ -280,6 +346,7 @@ pub struct DecentSampler {
     pending: [bool; 128],
     pedal: bool,
     serial: u64,
+    born: u64,
     rng: Rng,
     last_random: u32,
     /// Pitch bend, -1..1.
@@ -288,28 +355,38 @@ pub struct DecentSampler {
 
 impl DecentSampler {
     pub(crate) fn new(info: &'static PluginInfo, prog: Arc<Program>, pool: Arc<Pool>) -> DecentSampler {
+        let plucks = prog.zones.iter().any(|z| z.osc.is_some_and(|o| o.wave == Wave::Pluck));
         let mut s = DecentSampler {
             info,
             values: prog.controls.iter().map(|c| c.default).collect(),
             touched: vec![false; prog.controls.len()],
             groups: Vec::new(),
-            tags: prog.tags.iter().map(|t| TagLive { volume: t.volume, enabled: true }).collect(),
+            tags: Vec::new(),
             volume: prog.volume,
             tuning: 0.0,
-            mix: Vec::new(),
-            level: vec![0.0; prog.groups.len()],
+            pan: 0.0,
+            buses: Vec::new(),
+            bus_of: Vec::new(),
+            bus_group: Vec::new(),
+            post: Vec::new(),
+            bus_level: Vec::new(),
+            chains: Vec::new(),
+            limiter: Limiter::new(48_000.0),
+            lfo_phase: vec![0.0; prog.lfos.len()],
             prog,
             pool,
             sr: 48_000.0,
             max_block: 512,
             events: Events::new(),
-            voices: vec![Voice::OFF; VOICES],
+            voices: vec![Voice::OFF; SLOTS],
+            plucks: if plucks { (0..SLOTS).map(|_| Pluck::new()).collect() } else { Vec::new() },
             cc: [0; 128],
             down: [false; 128],
             notes: [(0, 0, 0, 0); 128],
             pending: [false; 128],
             pedal: false,
             serial: 0,
+            born: 0,
             rng: Rng::new(0x5EED),
             last_random: u32::MAX,
             bend: 0.0,
@@ -322,18 +399,30 @@ impl DecentSampler {
         self.pool.files.get(z.file as usize)?.data.get()?.as_ref().ok()
     }
 
+    /// A slot for a new voice. Past [`VOICES`] the oldest voice is cut first, even a held one.
+    fn alloc(&mut self) -> usize {
+        let playing = self.voices.iter().filter(|v| v.on && !v.stolen).count();
+        if playing >= VOICES
+            && let Some(old) = self.voices.iter_mut().filter(|v| v.on && !v.stolen).min_by_key(|v| v.born)
+        {
+            old.stolen = true;
+            old.env.cut();
+        }
+        if let Some(i) = self.voices.iter().position(|v| !v.on) {
+            return i;
+        }
+        // No spare slot: the quietest cut voice.
+        self.voices
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| (!a.stolen).cmp(&!b.stolen).then(a.env.level.total_cmp(&b.env.level)))
+            .map_or(0, |(i, _)| i)
+    }
+
     /// Plays `z` now (round robin and triggers already decided).
     fn start(&mut self, zi: usize, key: u8, vel: u8, serial: u64, held: bool) {
         let prog = Arc::clone(&self.prog);
         let Some(z) = prog.zones.get(zi) else { return };
-        let Some(d) = self.file(z) else { return };
-        let (frames, head, rate, streams) = (d.frames, d.head_len(), d.rate, d.stream.is_some());
-        let looped = d.looped;
-        let start = z.start.min(frames.saturating_sub(1));
-        let end = z.end.map_or(frames, |e| e.saturating_add(1).min(frames));
-        if start >= end {
-            return;
-        }
         let g = self.groups.get(z.group as usize).copied();
         let g = g.as_ref();
         // Notes with a tag this zone is silenced by stop; tags with a polyphony keep to it.
@@ -361,15 +450,8 @@ impl DecentSampler {
             }
         }
         let tuning = g.and_then(|g| g.tuning).unwrap_or(z.tuning) + self.tuning;
-        let semis = (f32::from(key) - z.root) * z.key_track + tuning;
-        let step = f64::from(rate / self.sr) * f64::from(semis / 12.0).exp2();
-        if !(step > 0.0 && step.is_finite()) {
-            return;
-        }
         let t = g.and_then(|g| g.vel_track).unwrap_or(z.vel_track);
-        let gain = z.volume * (1.0 - t + t * velocity(vel));
-        let pan = g.and_then(|g| g.pan).unwrap_or(z.pan);
-        let angle = (pan + 100.0) / 200.0 * std::f32::consts::FRAC_PI_2;
+        let gain = VOICE_GAIN * z.volume * (1.0 - t + t * velocity(vel));
         let mut env = z.env;
         if let Some(g) = g {
             for (i, v) in g.env.iter().enumerate() {
@@ -385,75 +467,101 @@ impl DecentSampler {
                 }
             }
         }
-        let points = match (z.looping.start, z.looping.end) {
-            (None, None) => looped,
-            (s, e) => Some((
-                s.or(looped.map(|l| l.0)).unwrap_or(0),
-                e.or(looped.map(|l| l.1)).unwrap_or(frames.saturating_sub(1)),
-            )),
+        let mut v = Voice {
+            on: true,
+            zone: zi as u32,
+            group: z.group,
+            key,
+            serial,
+            born: self.born,
+            held,
+            bend: z.bend,
+            gain,
+            pan: g.and_then(|g| g.pan).unwrap_or(z.pan),
+            live: self.live(z),
+            env: Envelope::start(env, self.sr),
+            ..Voice::OFF
         };
-        let looping = points.filter(|_| z.looping.enabled != Some(false)).and_then(|(s, e)| {
-            let len = e.checked_sub(s)? + 1;
-            (s < e && e < head && e < end && start <= e).then_some(LoopRt {
-                start: s,
-                end: e,
-                len,
-                crossfade: z.looping.crossfade.min(len).min(s),
-                equal_power: z.looping.equal_power,
-            })
-        });
-        let i = self.free_voice();
-        let slot = self.pool.slots.get(i);
-        let generation = match slot {
-            Some(s) if streams && looping.is_none() && end > head => s.request(z.file, head),
-            Some(s) => {
-                s.stop();
-                0
+        let i = if let Some(o) = z.osc {
+            let freq = 440.0 * ((f32::from(key) - 69.0 + tuning) / 12.0).exp2();
+            if !(freq > 0.0 && freq.is_finite()) {
+                return;
             }
-            None => 0,
-        };
-        let live = g.map_or(1.0, |g| g.volume) * self.volume * self.tag_level(z);
-        if let Some(v) = self.voices.get_mut(i) {
-            *v = Voice {
-                on: true,
-                zone: zi as u32,
-                group: z.group,
-                key,
-                serial,
-                held,
-                sustained: false,
-                pos: start as f64,
-                step: step.min(64.0),
-                bend: z.bend,
-                end,
-                looping,
-                gain,
-                pan: (angle.cos(), angle.sin()),
-                live,
-                env: Envelope::start(env, self.sr),
-                generation,
+            v.wave = Some(o.wave);
+            v.step = f64::from(freq / self.sr);
+            v.noise = self.rng.next().max(1);
+            let i = self.alloc();
+            if o.wave == Wave::Pluck {
+                let Some(p) = self.plucks.get_mut(i) else { return };
+                let pluck = g.and_then(|g| g.pluck_type).unwrap_or(o.pluck_type);
+                let damping = g.and_then(|g| g.damping).unwrap_or(o.damping);
+                p.pluck(velocity(vel), freq, self.sr, pluck, damping, &mut v.noise);
+            }
+            if let Some(s) = self.pool.slots.get(i) {
+                s.stop();
+            }
+            i
+        } else {
+            let Some(d) = self.file(z) else { return };
+            let (frames, head, rate, streams) = (d.frames, d.head_len(), d.rate, d.stream.is_some());
+            let looped = d.looped;
+            let start = z.start.min(frames.saturating_sub(1));
+            let end = z.end.map_or(frames, |e| e.saturating_add(1).min(frames));
+            if start >= end {
+                return;
+            }
+            let semis = (f32::from(key) - z.root) * z.key_track + tuning;
+            let step = f64::from(rate / self.sr) * f64::from(semis / 12.0).exp2();
+            if !(step > 0.0 && step.is_finite()) {
+                return;
+            }
+            let points = match (z.looping.start, z.looping.end) {
+                (None, None) => looped,
+                (s, e) => Some((
+                    s.or(looped.map(|l| l.0)).unwrap_or(0),
+                    e.or(looped.map(|l| l.1)).unwrap_or(frames.saturating_sub(1)),
+                )),
             };
+            let looping = points.filter(|_| z.looping.enabled != Some(false)).and_then(|(s, e)| {
+                let len = e.checked_sub(s)? + 1;
+                (s < e && e < head && e < end && start <= e).then_some(LoopRt {
+                    start: s,
+                    end: e,
+                    len,
+                    crossfade: z.looping.crossfade.min(len).min(s),
+                    equal_power: z.looping.equal_power,
+                })
+            });
+            let i = self.alloc();
+            v.generation = match self.pool.slots.get(i) {
+                Some(s) if streams && looping.is_none() && end > head => s.request(z.file, head),
+                Some(s) => {
+                    s.stop();
+                    0
+                }
+                None => 0,
+            };
+            v.pos = start as f64;
+            v.step = step.min(64.0);
+            v.end = end;
+            v.looping = looping;
+            i
+        };
+        self.born = self.born.wrapping_add(1);
+        if let Some(slot) = self.voices.get_mut(i) {
+            *slot = v;
         }
     }
 
-    /// A free voice, else the quietest released one, else the oldest.
-    fn free_voice(&self) -> usize {
-        if let Some(i) = self.voices.iter().position(|v| !v.on) {
-            return i;
-        }
-        self.voices
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                let key = |v: &Voice| (v.held || v.sustained, v.env.level, v.serial);
-                let (ka, kb) = (key(a), key(b));
-                ka.0.cmp(&kb.0).then(ka.1.total_cmp(&kb.1)).then(ka.2.cmp(&kb.2))
-            })
-            .map_or(0, |(i, _)| i)
-    }
-
-    fn tag_level(&self, z: &Zone) -> f32 {
-        z.tags.iter().map(|t| self.tags.get(*t as usize).map_or(1.0, |t| t.volume)).product()
+    /// A voice's level before its bus: its tags' volumes, and its group's unless the group's
+    /// bus applies it.
+    fn live(&self, z: &Zone) -> f32 {
+        let g = z.group as usize;
+        let group = match self.post.get(g) {
+            Some(true) => 1.0,
+            _ => self.groups.get(g).map_or(1.0, |g| g.volume),
+        };
+        group * z.tags.iter().map(|t| self.tags.get(*t as usize).map_or(1.0, |t| t.volume)).product::<f32>()
     }
 
     /// Whether `z` sounds for this key, velocity and controller state.
@@ -491,6 +599,8 @@ impl DecentSampler {
             v.sustained = false;
             v.env.release();
         }
+        // Every note-on starts the LFOs over, as in the plug-in.
+        self.lfo_phase.iter_mut().for_each(|p| *p = 0.0);
         let others = self.down.iter().enumerate().any(|(k, d)| *d && k != usize::from(key));
         let serial = self.serial;
         self.serial = self.serial.wrapping_add(1);
@@ -637,6 +747,8 @@ impl DecentSampler {
             Target::GroupPan(gs) => each(gs, &mut |g| g.pan = Some(v.clamp(-100.0, 100.0))),
             Target::VelTrack(gs) => each(gs, &mut |g| g.vel_track = Some(v.clamp(0.0, 1.0))),
             Target::GroupEnabled(gs) => each(gs, &mut |g| g.enabled = v >= 0.5),
+            Target::PluckType(gs) => each(gs, &mut |g| g.pluck_type = Some(v.clamp(0.0, 1.0))),
+            Target::Damping(gs) => each(gs, &mut |g| g.damping = Some(v.clamp(0.0, 1.0))),
             Target::Env(gs, stage) => {
                 let i = match stage {
                     Stage::Attack => 0,
@@ -653,6 +765,22 @@ impl DecentSampler {
                     }
                 });
             }
+            Target::Pan => self.pan = v.clamp(-1.0, 1.0),
+            Target::Fx(refs, p) => {
+                // An impulse response: the pool keeps them after the samples, counted from 1.
+                let x = if *p == FxParam::Ir { (self.prog.files.len() as f32 + v + 1.0).max(0.0) } else { v };
+                for r in refs {
+                    let bus = match r.group {
+                        None => Some(0),
+                        Some(g) => self.bus_of.get(g as usize).copied().filter(|b| *b > 0),
+                    };
+                    if let Some(fx) =
+                        bus.and_then(|b| self.chains.get_mut(b)).and_then(|c| c.get_mut(usize::from(r.index)))
+                    {
+                        fx.set(*p, x);
+                    }
+                }
+            }
         }
     }
 
@@ -668,6 +796,58 @@ impl DecentSampler {
                 self.apply(b, v, ctl.min, ctl.max);
             }
         }
+    }
+
+    /// Advances the LFOs by `frames` and sets their targets.
+    fn modulate(&mut self, frames: usize) {
+        let prog = Arc::clone(&self.prog);
+        for (i, l) in prog.lfos.iter().enumerate() {
+            let Some(phase) = self.lfo_phase.get_mut(i) else { continue };
+            let v = l.amount * lfo(l.wave, *phase);
+            *phase = (*phase + l.rate * frames as f32 / self.sr).fract();
+            for b in &l.bindings {
+                self.apply(b, v, -1.0, 1.0);
+            }
+        }
+    }
+
+    /// Frames `at..end` of the buses through the group effects, group volumes, the instrument's
+    /// effects, its volume and the limiter, into the first bus.
+    fn mix_down(&mut self, at: usize, end: usize) {
+        let Self { buses, chains, bus_group, bus_level, groups, post, volume, limiter, .. } = self;
+        let split = buses.len().min(2);
+        let (inst, rest) = buses.split_at_mut(split);
+        let [il, ir] = inst else { return };
+        for (k, pair) in rest.chunks_mut(2).enumerate() {
+            let [gl, gr] = pair else { continue };
+            let (Some(gl), Some(gr)) = (gl.get_mut(at..end), gr.get_mut(at..end)) else { continue };
+            for fx in chains.get_mut(k + 1).into_iter().flatten() {
+                fx.process(gl, gr);
+            }
+            let g = bus_group.get(k).map_or(0, |g| *g as usize);
+            let target =
+                if post.get(g).copied().unwrap_or(false) { groups.get(g).map_or(1.0, |g| g.volume) } else { 1.0 };
+            let Some(level) = bus_level.get_mut(k + 1) else { continue };
+            for (i, (a, b)) in gl.iter().zip(gr.iter()).enumerate() {
+                *level += (target - *level) * SMOOTH;
+                if let (Some(x), Some(y)) = (il.get_mut(at + i), ir.get_mut(at + i)) {
+                    *x += a * *level;
+                    *y += b * *level;
+                }
+            }
+        }
+        let (Some(l), Some(r)) = (il.get_mut(at..end), ir.get_mut(at..end)) else { return };
+        for fx in chains.first_mut().into_iter().flatten() {
+            fx.process(l, r);
+        }
+        if let Some(level) = bus_level.first_mut() {
+            for (a, b) in l.iter_mut().zip(r.iter_mut()) {
+                *level += (*volume - *level) * SMOOTH;
+                *a *= *level;
+                *b *= *level;
+            }
+        }
+        limiter.process(l, r);
     }
 }
 
@@ -697,35 +877,34 @@ fn frame(v: &Voice, d: &Loaded, slot: Option<&Slot>, avail: u64, i: u64) -> (f32
     raw(d, slot, avail, i)
 }
 
-/// Adds frames `from..to` of a voice into `out`, with linear interpolation like Decent Sampler.
-#[allow(clippy::too_many_arguments)]
-fn render_voice(
-    v: &mut Voice,
-    d: &Loaded,
-    slot: Option<&Slot>,
-    out: &mut [Vec<f32>],
-    from: usize,
-    to: usize,
+/// Where a voice renders and how loud: its bus's two channels, its live level, pan gains and
+/// pitch bend ratio.
+struct Out<'a> {
+    l: &'a mut [f32],
+    r: &'a mut [f32],
     live: f32,
+    pan: (f32, f32),
     bend: f64,
-) {
+}
+
+/// Adds frames `from..to` of a sample voice, with linear interpolation like Decent Sampler.
+fn render_voice(v: &mut Voice, d: &Loaded, slot: Option<&Slot>, o: Out, from: usize, to: usize) {
     let slot = slot.filter(|_| v.generation != 0);
     let avail = slot.map_or(0, |s| s.available(v.generation));
-    let step = v.step * bend;
-    let [l, r, ..] = out else { return };
+    let step = v.step * o.bend;
     for n in from..to {
         let i = v.pos as u64;
         let t = (v.pos - i as f64) as f32;
         let a = frame(v, d, slot, avail, i);
         let b = frame(v, d, slot, avail, i + 1);
         let env = v.env.next();
-        v.live += (live - v.live) * SMOOTH;
+        v.live += (o.live - v.live) * SMOOTH;
         let g = env * v.gain * v.live;
-        if let Some(x) = l.get_mut(n) {
-            *x += (a.0 + (b.0 - a.0) * t) * v.pan.0 * g;
+        if let Some(x) = o.l.get_mut(n) {
+            *x += (a.0 + (b.0 - a.0) * t) * o.pan.0 * g;
         }
-        if let Some(x) = r.get_mut(n) {
-            *x += (a.1 + (b.1 - a.1) * t) * v.pan.1 * g;
+        if let Some(x) = o.r.get_mut(n) {
+            *x += (a.1 + (b.1 - a.1) * t) * o.pan.1 * g;
         }
         v.pos += step;
         match v.looping {
@@ -746,6 +925,40 @@ fn render_voice(
     }
 }
 
+/// Adds frames `from..to` of an oscillator voice.
+fn render_osc(v: &mut Voice, wave: Wave, mut pluck: Option<&mut Pluck>, o: Out, from: usize, to: usize, sr: f32) {
+    let step = (v.step * o.bend) as f32;
+    if let Some(p) = pluck.as_deref_mut() {
+        p.tune(step * sr, sr);
+    }
+    for n in from..to {
+        let x = match pluck.as_deref_mut() {
+            Some(p) => p.next(),
+            None => {
+                let x = wave.at(v.phase, &mut v.noise);
+                v.phase = (v.phase + step).fract();
+                x
+            }
+        };
+        let env = v.env.next();
+        v.live += (o.live - v.live) * SMOOTH;
+        let g = env * v.gain * v.live;
+        if let Some(y) = o.l.get_mut(n) {
+            *y += x * o.pan.0 * g;
+        }
+        if let Some(y) = o.r.get_mut(n) {
+            *y += x * o.pan.1 * g;
+        }
+        if v.env.phase == Phase::Idle {
+            v.on = false;
+            break;
+        }
+    }
+    if pluck.is_some_and(|p| !p.on) {
+        v.on = false;
+    }
+}
+
 impl Synth for DecentSampler {
     fn events(&mut self) -> &mut Events {
         &mut self.events
@@ -762,25 +975,39 @@ impl Synth for DecentSampler {
         }
     }
 
-    /// Renders the voices into the mix; `process` writes it out.
+    /// Renders the voices into their buses; `process` mixes the buses down.
     fn render(&mut self, _io: &mut [Vec<f32>], from: usize, to: usize) {
-        let Self { prog, pool, voices, groups, mix, level, bend, volume, tags, .. } = self;
-        for (g, live) in groups.iter().enumerate() {
-            if let Some(l) = level.get_mut(g) {
-                *l = live.volume * *volume;
-            }
-        }
+        let Self { prog, pool, voices, groups, tags, buses, bus_of, post, plucks, bend, pan, sr, .. } = self;
         for (i, v) in voices.iter_mut().enumerate().filter(|(_, v)| v.on) {
-            let Some(z) = prog.zones.get(v.zone as usize) else { continue };
-            let Some(d) = pool.files.get(z.file as usize).and_then(|f| f.data.get()).and_then(|r| r.as_ref().ok())
-            else {
+            let Some(z) = prog.zones.get(v.zone as usize) else {
                 v.on = false;
                 continue;
             };
+            let g = v.group as usize;
+            let bus = bus_of.get(g).copied().unwrap_or(0);
+            let group =
+                if post.get(g).copied().unwrap_or(false) { 1.0 } else { groups.get(g).map_or(1.0, |g| g.volume) };
             let tag: f32 = z.tags.iter().map(|t| tags.get(*t as usize).map_or(1.0, |t| t.volume)).product();
-            let live = level.get(v.group as usize).copied().unwrap_or(1.0) * tag;
-            let bend = f64::from(*bend * v.bend / 12.0).exp2();
-            render_voice(v, d, pool.slots.get(i), mix, from, to, live, bend);
+            let angle = ((v.pan + *pan * 100.0).clamp(-100.0, 100.0) + 100.0) / 200.0 * FRAC_PI_2;
+            let Some([l, r]) = buses.get_mut(2 * bus..2 * bus + 2) else { continue };
+            let o = Out {
+                l: l.as_mut_slice(),
+                r: r.as_mut_slice(),
+                live: group * tag,
+                pan: (angle.cos(), angle.sin()),
+                bend: f64::from(*bend * v.bend / 12.0).exp2(),
+            };
+            match v.wave {
+                Some(w) => render_osc(v, w, plucks.get_mut(i).filter(|_| w == Wave::Pluck), o, from, to, *sr),
+                None => {
+                    let file = pool.files.get(z.file as usize).and_then(|f| f.data.get()).and_then(|r| r.as_ref().ok());
+                    let Some(d) = file else {
+                        v.on = false;
+                        continue;
+                    };
+                    render_voice(v, d, pool.slots.get(i), o, from, to);
+                }
+            }
             if !v.on
                 && let Some(s) = pool.slots.get(i)
             {
@@ -798,10 +1025,48 @@ impl Plugin for DecentSampler {
     fn prepare(&mut self, sample_rate: f32, max_block: usize, _channels: usize) {
         self.sr = sane_rate(sample_rate);
         self.max_block = max_block.clamp(64, 1 << 14);
-        let n = self.max_block;
-        self.mix = vec![vec![0.0; n]; 2];
-        self.groups = self
-            .prog
+        let prog = Arc::clone(&self.prog);
+        // Groups with effects get their own bus.
+        self.bus_group = (0..prog.groups.len() as u32)
+            .filter(|g| prog.groups.get(*g as usize).is_some_and(|x| !x.effects.is_empty()))
+            .collect();
+        self.bus_of = vec![0; prog.groups.len()];
+        for (k, g) in self.bus_group.iter().enumerate() {
+            if let Some(b) = self.bus_of.get_mut(*g as usize) {
+                *b = k + 1;
+            }
+        }
+        self.post = (0..prog.groups.len())
+            .map(|g| {
+                let fx = prog.groups.get(g).is_some_and(|x| !x.effects.is_empty());
+                fx && !prog.zones.iter().any(|z| z.group as usize == g && z.osc.is_some())
+            })
+            .collect();
+        let buses = 1 + self.bus_group.len();
+        self.buses = vec![vec![0.0; self.max_block]; 2 * buses];
+        // Effects, each convolution with its own engine slot.
+        let mut irs = self.pool.irs.iter();
+        let first_ir = prog.files.len() as f32 + 1.0;
+        let sr = self.sr;
+        let mut chain = |defs: &[super::format::Effect]| -> Vec<Fx> {
+            defs.iter()
+                .map(|e| {
+                    let slot = if e.kind == Some(FxKind::Convolution) { irs.next().cloned() } else { None };
+                    let mut fx = Fx::new(e.kind, &e.params, e.enabled, sr, slot);
+                    if let Some(ir) = e.ir {
+                        fx.set(FxParam::Ir, first_ir + ir as f32);
+                    }
+                    fx
+                })
+                .collect()
+        };
+        let mut chains = vec![chain(&prog.effects)];
+        for g in &self.bus_group {
+            chains.push(prog.groups.get(*g as usize).map(|x| chain(&x.effects)).unwrap_or_default());
+        }
+        self.chains = chains;
+        self.limiter = Limiter::new(sr);
+        self.groups = prog
             .groups
             .iter()
             .map(|g| GroupLive {
@@ -811,18 +1076,34 @@ impl Plugin for DecentSampler {
                 pan: None,
                 vel_track: None,
                 env: [None; 7],
+                pluck_type: None,
+                damping: None,
             })
             .collect();
-        self.tags = self.prog.tags.iter().map(|t| TagLive { volume: t.volume, enabled: true }).collect();
-        self.volume = self.prog.volume;
+        self.tags = prog.tags.iter().map(|t| TagLive { volume: t.volume, enabled: true }).collect();
+        self.volume = prog.volume;
         self.tuning = 0.0;
+        self.pan = 0.0;
+        self.lfo_phase = vec![0.0; prog.lfos.len()];
         self.reset();
-        // Controls the musician set keep their effect.
+        // Like the plug-in, a control acts once it is set; the ones the musician set keep acting.
         for c in 0..self.values.len() {
             if self.touched.get(c).copied().unwrap_or(false) {
                 self.control_changed(c);
             }
         }
+        self.modulate(0);
+        self.bus_level = (0..buses)
+            .map(|b| match b {
+                0 => self.volume,
+                _ => match self.bus_group.get(b - 1).map(|g| *g as usize) {
+                    Some(g) if self.post.get(g).copied().unwrap_or(false) => {
+                        self.groups.get(g).map_or(1.0, |g| g.volume)
+                    }
+                    _ => 1.0,
+                },
+            })
+            .collect();
     }
 
     fn reset(&mut self) {
@@ -832,6 +1113,10 @@ impl Plugin for DecentSampler {
                 s.stop();
             }
         }
+        for fx in self.chains.iter_mut().flatten() {
+            fx.reset();
+        }
+        self.limiter.reset();
         self.down = [false; 128];
         self.pedal = false;
         self.bend = 0.0;
@@ -873,25 +1158,33 @@ impl Plugin for DecentSampler {
 
     fn tail_samples(&self) -> usize {
         let release = self.prog.zones.iter().map(|z| z.env.release).fold(0.0f32, f32::max).min(60.0);
-        ((release + 0.1) * self.sr) as usize
+        let fx = self.chains.iter().flatten().map(Fx::tail).fold(0.0f32, f32::max);
+        ((release + fx + 0.1) * self.sr) as usize
     }
 
     fn process(&mut self, io: &mut [Vec<f32>], frames: usize) {
         let n = io.iter().map(Vec::len).min().unwrap_or(0).min(frames);
         let block = n.min(self.max_block);
-        for ch in &mut self.mix {
+        for ch in &mut self.buses {
             ch.iter_mut().take(block).for_each(|x| *x = 0.0);
         }
         run(self, io, block);
+        let mut at = 0;
+        while at < block {
+            let end = (at + STEP).min(block);
+            self.modulate(end - at);
+            self.mix_down(at, end);
+            at = end;
+        }
         for (c, ch) in io.iter_mut().enumerate() {
             for (f, x) in ch.iter_mut().take(n).enumerate() {
-                let l = self.mix.first().and_then(|m| m.get(f)).copied().unwrap_or(0.0);
-                let r = self.mix.get(1).and_then(|m| m.get(f)).copied().unwrap_or(0.0);
+                let l = self.buses.first().and_then(|m| m.get(f)).copied().unwrap_or(0.0);
+                let r = self.buses.get(1).and_then(|m| m.get(f)).copied().unwrap_or(0.0);
                 let y = match c {
                     0 => l,
                     1 => r,
                     _ => 0.5 * (l + r),
-                } * OUTPUT_GAIN;
+                };
                 *x = if f < block && y.is_finite() { y } else { 0.0 };
             }
         }

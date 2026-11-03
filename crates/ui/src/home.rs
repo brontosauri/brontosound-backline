@@ -266,6 +266,9 @@ fn fixes(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
                 });
             });
         }
+        for c in health.warnings() {
+            go = go.or(problem(ui, c));
+        }
         if let Some(page) = go {
             app.set_page(page);
         }
@@ -302,7 +305,12 @@ fn problem(ui: &mut Ui, c: &Check) -> Option<Page> {
     widgets::card().inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
-            widgets::tile(ui, Icon::Alert, theme::PROBLEM_FILL, theme::PROBLEM_TEXT, 36.0);
+            let (fill, color) = if c.warn {
+                (theme::ACCENT_FILL, theme::ACCENT_TEXT)
+            } else {
+                (theme::PROBLEM_FILL, theme::PROBLEM_TEXT)
+            };
+            widgets::tile(ui, Icon::Alert, fill, color, 36.0);
             ui.add_space(4.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(page) = c.page {

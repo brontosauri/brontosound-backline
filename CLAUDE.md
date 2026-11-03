@@ -52,7 +52,7 @@ cut the code.
 ```sh
 cargo run --release -p backline                 # the app (last project, else the demo)
 cargo run -p backline -- mcp PROJECT            # MCP over stdio, no window
-cargo test --workspace                          # tests never touch your settings (.cargo/config.toml)
+cargo test --workspace                          # tests never touch your settings
 cargo clippy --workspace --all-targets && cargo fmt --all
 cargo check -p backline-web --target wasm32-unknown-unknown
 cargo run -p backline-ui --example shot -- OUT_DIR home "instruments:Juno Pad:synth" "songs:Night Drive:VERSE:1"
