@@ -371,7 +371,8 @@ fn home_relative(dir: &Path) -> String {
     }
 }
 
-/// Files of a library folder: clips drag into songs; other projects' patches import on click.
+/// Files of a library folder: clips drag into songs, Decent Sampler presets onto chains; other
+/// projects' patches import on click.
 fn library(ui: &mut Ui, dir: &Path, depth: usize, hit: &dyn Fn(&str) -> bool) {
     let mut entries: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect();
     entries.sort();
@@ -384,6 +385,18 @@ fn library(ui: &mut Ui, dir: &Path, depth: usize, hit: &dyn Fn(&str) -> bool) {
             let key = p.display().to_string();
             if folder_row(ui, &key, false, depth, Icon::Folder, theme::TEXT2, &name, "", false) {
                 library(ui, &p, depth + 1, hit);
+            }
+        } else if backline_devices::decent::is_preset(&name) && hit(&name) {
+            preset_row(ui, depth, &p);
+        } else if backline_devices::decent::is_library(&name) {
+            let key = p.display().to_string();
+            if folder_row(ui, &key, false, depth, Icon::Folder, theme::TEXT2, &name, "", false) {
+                for preset in backline_devices::decent::in_library(&p) {
+                    let shown = preset.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    if hit(&shown) {
+                        preset_row(ui, depth + 1, &preset);
+                    }
+                }
             }
         } else if backline_app::is_clip(&name) && hit(&name) {
             let midi = backline_app::is_midi(&name);
@@ -424,6 +437,14 @@ fn library(ui: &mut Ui, dir: &Path, depth: usize, hit: &dyn Fn(&str) -> bool) {
             }
         }
     }
+}
+
+/// A Decent Sampler preset: an instrument to drag onto a chain.
+fn preset_row(ui: &mut Ui, depth: usize, path: &Path) {
+    let sig = theme::INSTRUMENT;
+    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let drag = Drag::Device(backline_devices::decent::id_of(path));
+    item(ui, depth, drag, Icon::Keyboard, (sig.tile, sig.color), &name, "", false);
 }
 
 /// Copies a patch picked in a library folder into the project (call once per frame).

@@ -6,7 +6,8 @@ scenes and setlists, checked before the show and hands-off on stage.
 - **Soundcheck**: keyboards, audio interface, outputs, plug-ins and clips are checked against
   the setlist, with what to fix in plain words; then go live.
 - **Patches**: chains of instruments and effects, with layers and keyboard splits. Pick the
-  few settings that matter as *controls* and put them on a virtual control surface.
+  few settings that matter as *controls* and put them on a virtual control surface. Decent
+  Sampler libraries play natively.
 - **Songs**: a timeline of blocks (patch changes, audio clips, MIDI clips, tempo, scenes).
   Scenes are reusable pieces of a song: edit a verse once, every verse follows.
 - **Stage mode**: big, readable, driven by Space, arrows, foot switches or surface buttons.
@@ -25,4 +26,5 @@ Web: `cd apps/backline-web && trunk serve --release`.
 ## Docs
 
 [Concepts](docs/concepts.md) · [Project format](docs/project-format.md) ·
-[Architecture](docs/architecture.md) · [MCP](docs/mcp.md) · [Roadmap](docs/roadmap.md)
+[Architecture](docs/architecture.md) · [MCP](docs/mcp.md) · [Decent Sampler](docs/decent-sampler.md) ·
+[Roadmap](docs/roadmap.md)

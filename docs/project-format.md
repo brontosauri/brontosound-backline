@@ -44,7 +44,8 @@ Missing fields take their defaults. Types: `crates/model/src`.
 A slot has an `id` (unique in the preset) and one of `plugin` (+ `params`, `state`), `layers` or
 `preset`. Param values are in the device's units (Hz, ms, dB...); `describe_device` (MCP) lists
 them. `state` is an external plugin's opaque state, base64. Plugin ids: built-ins by name
-(`mono_synth`), external ones as `clap:<id>`, `vst3:<class id>`, `au:<type>:<sub>:<maker>`.
+(`mono_synth`), external ones as `clap:<id>`, `vst3:<class id>`, `au:<type>:<sub>:<maker>`,
+Decent Sampler presets as `ds:<path>` relative to the project or a library folder.
 
 ## Players
 

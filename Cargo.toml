@@ -35,6 +35,8 @@ rfd = "0.17"
 env_logger = "0.11"
 # `Instant` that also works in the browser.
 web-time = "1"
+# Decent Sampler presets (`.dspreset`) are XML.
+roxmltree = "0.21"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

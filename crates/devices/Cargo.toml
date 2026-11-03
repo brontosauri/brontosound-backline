@@ -11,6 +11,11 @@ soundcraft-vst3-host.workspace = true
 soundcraft-au-host.workspace = true
 serde.workspace = true
 log.workspace = true
+roxmltree.workspace = true
+soundcraft-audio-io.workspace = true
+# FLAC samples stream through the decoder Soundcraft uses; `.dslibrary` archives inflate.
+symphonia = { version = "0.6", default-features = false, features = ["flac"] }
+miniz_oxide = "0.8"
 
 [lints]
 workspace = true

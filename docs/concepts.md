@@ -12,7 +12,8 @@
 
 Built-in instruments: Mono Synth (three oscillators, ladder filter), 808 Kit (synthesized drum
 machine on the General MIDI drum map), Stage Piano (additive piano), plus Soundcraft's
-Subtractive Synth, Drum Synth and Sampler. Built-in MIDI effects: Transpose, Velocity, Chord,
+Subtractive Synth, Drum Synth and Sampler. Decent Sampler presets in your library folders play as
+instruments too ([Decent Sampler](decent-sampler.md)). Built-in MIDI effects: Transpose, Velocity, Chord,
 Arpeggiator. Audio effects come from Soundcraft (EQ, dynamics, reverbs, delays, modulation...).
 External plugins: CLAP, VST3, Audio Units.
 

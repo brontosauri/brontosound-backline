@@ -341,6 +341,34 @@ pub(crate) fn check(app: &mut App) -> Health {
     for id in &used_plugins {
         let found = backline_devices::kind(id).is_some()
             && (!backline_devices::is_external(id) || externals.iter().any(|e| &e.id == id));
+        if let Some(path) = id.strip_prefix(backline_devices::decent::ID_PREFIX) {
+            let name = std::path::Path::new(path).file_stem().map_or(path.into(), |s| s.to_string_lossy());
+            if !found {
+                h.fail(
+                    format!("The instrument {name} isn't in your library folders"),
+                    "Add the folder that holds it in Settings.".into(),
+                    settings_page,
+                );
+                continue;
+            }
+            working += 1;
+            let s = backline_devices::decent::samples(id);
+            if s.loading > 0 {
+                h.fail(
+                    format!("{name} is still loading its samples ({} of {} to go)", s.loading, s.total),
+                    "Wait a moment.".into(),
+                    None,
+                );
+            }
+            if let Some(first) = s.failed.first() {
+                h.fail(
+                    format!("{name} can't play {} of its samples ({first})", s.failed.len()),
+                    "Put the files back next to the preset.".into(),
+                    None,
+                );
+            }
+            continue;
+        }
         if found {
             working += 1;
         } else {

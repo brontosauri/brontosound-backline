@@ -3,11 +3,13 @@
 //! - MIDI effects (MIDI in, MIDI out): [`MidiFx`]
 //!
 //! Sources: our built-ins (Mono Synth, 808 Kit, Stage Piano, MIDI effects), Soundcraft's
-//! built-ins (`soundcraft-dsp`), and external plugins through Soundcraft's hosts: CLAP
-//! (`clap:` ids, every desktop platform), VST3 (`vst3:`, every desktop platform) and Audio
-//! Units (`au:`, macOS). On the web only built-ins exist.
+//! built-ins (`soundcraft-dsp`), Decent Sampler presets (`ds:` ids, played by our own
+//! [`decent`] instrument), and external plugins through Soundcraft's hosts: CLAP (`clap:` ids,
+//! every desktop platform), VST3 (`vst3:`, every desktop platform) and Audio Units (`au:`,
+//! macOS). On the web only built-ins exist.
 
 mod common;
+pub mod decent;
 mod kit808;
 mod midi_fx;
 mod mono_synth;
@@ -75,9 +77,10 @@ fn kind_of(is_instrument: bool) -> Kind {
     if is_instrument { Kind::Instrument } else { Kind::AudioEffect }
 }
 
-/// External plugins found by the last scan (none until [`scan`] ran).
+/// Devices found on this machine: Decent Sampler presets in the library folders, and external
+/// plugins found by the last scan (none until [`scan`] ran).
 pub fn external() -> Vec<Entry> {
-    let mut out = Vec::new();
+    let mut out = decent::entries();
     for d in soundcraft_clap_host::cached().unwrap_or_default() {
         out.push(Entry { id: d.id, name: d.name, kind: kind_of(d.is_instrument), format: "CLAP", vendor: d.vendor });
     }
@@ -95,6 +98,7 @@ pub fn external() -> Vec<Entry> {
 /// Scans the standard plugin folders plus `extra`. Slow (loads every binary): run it off the
 /// UI thread.
 pub fn scan(extra: &[PathBuf]) -> Vec<Entry> {
+    decent::rescan();
     soundcraft_clap_host::rescan();
     soundcraft_vst3_host::rescan();
     for dir in extra {
@@ -112,6 +116,9 @@ pub fn is_external(id: &str) -> bool {
 
 /// The kind of a device, without instantiating external plugins.
 pub fn kind(id: &str) -> Option<Kind> {
+    if id.starts_with(decent::ID_PREFIX) {
+        return decent::resolve(id).map(|_| Kind::Instrument);
+    }
     if midi_fx::INFOS.iter().any(|i| i.id == id) {
         return Some(Kind::MidiEffect);
     }
@@ -123,6 +130,9 @@ pub fn kind(id: &str) -> Option<Kind> {
 
 /// Name and parameters. External plugins are instantiated once the first time.
 pub fn info(id: &str) -> Option<&'static PluginInfo> {
+    if id.starts_with(decent::ID_PREFIX) {
+        return decent::info(id);
+    }
     builtin_info(id)
         .or_else(|| soundcraft_clap_host::plugin_info(id))
         .or_else(|| soundcraft_vst3_host::plugin_info(id))
@@ -136,6 +146,7 @@ pub fn create(id: &str, sample_rate: f32, max_block: usize, channels: usize) -> 
         return Ok(Device::Midi(fx));
     }
     let plugin: Option<Box<dyn Plugin>> = match id {
+        _ if id.starts_with(decent::ID_PREFIX) => Some(decent::create(id)?),
         "mono_synth" => Some(Box::new(mono_synth::MonoSynth::new())),
         "kit808" => Some(Box::new(kit808::Kit808::new())),
         "stage_piano" => Some(Box::new(piano::StagePiano::new())),
