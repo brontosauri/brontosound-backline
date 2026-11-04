@@ -6,6 +6,7 @@ mod chain;
 mod home;
 mod icons;
 mod instruments;
+mod meters;
 mod setlists;
 mod settings;
 mod songs;
@@ -43,6 +44,10 @@ pub struct Services {
 pub(crate) enum Drag {
     Device(String),
     Preset(String),
+    /// A patch file in a library folder, by absolute path.
+    PatchFile(String),
+    /// A patch tile, to another place in the strip.
+    Tile(String),
     /// Project-relative clip path, or an absolute path outside the project.
     Clip(String),
     Scene(String),
@@ -64,8 +69,10 @@ pub(crate) struct View {
     pub(crate) controls: HashMap<(usize, usize), f32>,
     /// Waiting for MIDI to map: (controller index, element id).
     pub(crate) learn: Option<(usize, String)>,
-    /// Control waiting for a click on a surface element.
-    pub(crate) control: Option<usize>,
+    /// A control Map just changed: Controls opens it and scrolls to it.
+    pub(crate) reveal_control: Option<usize>,
+    /// A control being turned from the screen, and where: the knobs it turns show it.
+    pub(crate) trying: Option<(usize, f32)>,
     /// Timeline pixels per beat.
     pub(crate) zoom: f32,
     /// Timeline grid in beats; negative: a bar.
@@ -98,8 +105,33 @@ pub(crate) struct View {
     pub(crate) scroll: f32,
     /// The page drawn last frame.
     page: Option<Page>,
-    /// The instrument the browser is playing, by id.
-    pub(crate) preview: Option<(String, browser::Preview)>,
+    /// What the browser is playing.
+    pub(crate) preview: Option<browser::Preview>,
+    /// A click on a file plays it.
+    pub(crate) preview_on: bool,
+    /// The file selected in the browser: the keys act on it.
+    pub(crate) file: Option<PathBuf>,
+    /// The folder selected in the browser (by its key), instead of a file.
+    pub(crate) folder: Option<String>,
+    pub(crate) rows: Vec<browser::Row>,
+    /// Map mode: `Some(None)` waits for a surface element, `Some(Some(element))` for the
+    /// control or setting to put on it.
+    pub(crate) map: Option<Option<String>>,
+    /// Signal levels of the patch being edited and the strip.
+    pub(crate) meters: meters::Meters,
+    /// The control under the pointer (in Controls or on the surface), this frame and the last.
+    pub(crate) hot: Option<usize>,
+    pub(crate) hot_next: Option<usize>,
+    /// The control picking settings by clicking knobs.
+    pub(crate) pick: Option<usize>,
+    /// The selected layer of a rack: (rack id, index).
+    pub(crate) layer: Option<(String, usize)>,
+    /// What was just done, with Undo, until it times out.
+    pub(crate) toast: Option<(String, Instant)>,
+    /// The patch whose deletion is being confirmed, and what plays instead.
+    pub(crate) deleting: Option<(String, Option<String>)>,
+    /// The tile the strip last scrolled to: a newly selected one is scrolled into view.
+    pub(crate) shown_tile: Option<String>,
 }
 
 impl Default for View {
@@ -111,7 +143,8 @@ impl Default for View {
             activity: HashMap::new(),
             controls: HashMap::new(),
             learn: None,
-            control: None,
+            reveal_control: None,
+            trying: None,
             zoom: 12.0,
             snap: 1.0,
             search: String::new(),
@@ -133,6 +166,19 @@ impl Default for View {
             scroll: 0.0,
             page: None,
             preview: None,
+            preview_on: true,
+            file: None,
+            folder: None,
+            rows: Vec::new(),
+            map: None,
+            meters: meters::Meters::default(),
+            hot: None,
+            hot_next: None,
+            pick: None,
+            layer: None,
+            toast: None,
+            deleting: None,
+            shown_tile: None,
         }
     }
 }
@@ -170,8 +216,12 @@ impl Shell {
         let page = app.ui.page;
         if self.view.page != Some(page) {
             self.view.page = Some(page);
-            self.view.devices = page == Page::Instruments;
-            self.view.filter = if page == Page::Setlists { browser::Filter::Songs } else { browser::Filter::All };
+            self.view.devices = false;
+            self.view.filter = match page {
+                Page::Setlists => browser::Filter::Songs,
+                Page::Instruments => browser::Filter::Patches,
+                _ => browser::Filter::All,
+            };
             self.view.since = (page == Page::Stage).then(Instant::now);
         }
         if page == Page::Stage {
@@ -565,6 +615,7 @@ mod tests {
             include_str!("home.rs"),
             include_str!("icons.rs"),
             include_str!("instruments.rs"),
+            include_str!("meters.rs"),
             include_str!("setlists.rs"),
             include_str!("settings.rs"),
             include_str!("songs.rs"),

@@ -191,7 +191,7 @@ impl App {
         };
         app.ui.setlist = app.project.meta.default_setlist.clone();
         app.ui.song = app.setlist_songs().first().cloned();
-        app.ui.preset = app.project.presets.keys().next().cloned();
+        app.ui.preset = app.project.patch_order().first().cloned();
         app.sync();
         app
     }
@@ -215,7 +215,7 @@ impl App {
         self.ui.setlist =
             self.project.meta.default_setlist.clone().or_else(|| self.project.setlists.keys().next().cloned());
         self.ui.song = self.setlist_songs().first().cloned().or_else(|| self.project.songs.keys().next().cloned());
-        self.ui.preset = self.project.presets.keys().next().cloned();
+        self.ui.preset = self.project.patch_order().first().cloned();
         self.settings.last_project = Some(root.to_path_buf());
         self.save_settings();
         self.engine.reload_clips();
@@ -449,6 +449,18 @@ impl App {
         }
     }
 
+    /// Adds `preset` to the show as `name` (or a free name like it), its tile at `at` of the
+    /// strip, and opens it. Returns its name.
+    pub fn add_patch(&mut self, name: &str, preset: backline_model::Preset, at: usize) -> String {
+        let name = backline_model::unique_name(name, |n| self.project.presets.contains_key(n));
+        self.project.presets.insert(name.clone(), preset);
+        self.project.move_patch(&name, at);
+        self.ui.preset = Some(name.clone());
+        self.ui.device = None;
+        self.commit("Add patch");
+        name
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -533,8 +545,13 @@ impl App {
         }
         let preset = p.presets.remove(old).ok_or_else(|| format!("no preset `{old}`"))?;
         p.presets.insert(new.into(), preset);
+        for n in &mut p.meta.patches {
+            if n == old {
+                *n = new.into();
+            }
+        }
         let fix = |chain: &mut Vec<backline_model::Slot>| {
-            for_each_slot(chain, &mut |s| {
+            backline_model::walk_mut(chain, &mut |s| {
                 if let backline_model::SlotKind::Preset { preset } = &mut s.kind
                     && preset == old
                 {
@@ -567,6 +584,19 @@ impl App {
         Ok(())
     }
 
+    /// Copies a patch of the show; the copy's tile follows the original's and it opens.
+    pub fn duplicate_preset(&mut self, name: &str) -> Option<String> {
+        let copy = self.project.presets.get(name).cloned()?;
+        let new = backline_model::unique_name(name, |n| self.project.presets.contains_key(n));
+        let at = self.project.patch_order().iter().position(|n| n == name).map_or(usize::MAX, |i| i + 1);
+        self.project.presets.insert(new.clone(), copy);
+        self.project.move_patch(&new, at);
+        self.ui.preset = Some(new.clone());
+        self.ui.device = None;
+        self.commit("Duplicate patch");
+        Some(new)
+    }
+
     /// Renames a song and its setlist entries.
     pub fn rename_song(&mut self, old: &str, new: &str) -> Result<(), String> {
         let p = &mut self.project;
@@ -594,17 +624,6 @@ impl App {
         }
         self.commit("Delete file");
         Ok(())
-    }
-}
-
-fn for_each_slot(chain: &mut [backline_model::Slot], f: &mut impl FnMut(&mut backline_model::Slot)) {
-    for s in chain {
-        f(s);
-        if let backline_model::SlotKind::Layers { layers } = &mut s.kind {
-            for l in layers {
-                for_each_slot(&mut l.chain, f);
-            }
-        }
     }
 }
 

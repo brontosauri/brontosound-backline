@@ -8,8 +8,11 @@ mod settings;
 mod song;
 mod surface;
 
-pub use preset::{AudioPlayer, Control, Curve, Layer, MidiPlayer, Preset, Slot, SlotKind, Target, find_mut, walk};
-pub use project::{Doc, Meta, Project, Setlist};
+pub use preset::{
+    AudioPlayer, Control, Curve, Layer, MidiPlayer, Preset, Slot, SlotKind, Target, find_mut, parent_mut, path_to,
+    walk, walk_mut,
+};
+pub use project::{Doc, Meta, Project, Setlist, write_atomic};
 pub use settings::{AudioBus, AudioSettings, Controller, MidiBus, MidiCtl, MidiOut, MidiSource, Settings};
 pub use song::{
     AudioBlock, Block, BlockKind, Flat, MidiBlock, PresetBlock, Song, TempoBlock, TempoMap, TempoPoint, Timeline,

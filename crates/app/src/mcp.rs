@@ -12,7 +12,7 @@ fn instructions() -> String {
     format!(
         "{} is a live-performance rig for musicians. A project is a folder of JSON documents (list_files): \
 presets/<name>.json are device chains (instruments: MIDI in, audio out; MIDI effects; audio effects; `layers` racks; \
-`preset` references) plus `controls` that map musician-facing knobs to device params, bound to a virtual surface element. \
+`preset` references; `chain` patch blocks, copies of a patch's chain) plus `controls` that map musician-facing knobs to device params, bound to a virtual surface element. \
 songs/<song>/song.json is the song's main timeline of blocks (preset, audio, midi, tempo, scene); \
 songs/<song>/<scene>.scene.json are reusable scenes. Time is in beats (quarter notes). \
 To edit: read_file, then write_file the whole document (validated and applied live). describe_device gives param ids and \

@@ -21,12 +21,21 @@ External plugins: CLAP, VST3, Audio Units.
 chain decides what it takes and gives: MIDI to audio (with an instrument: a keyboard sound), MIDI
 to MIDI (MIDI effects only, e.g. to play a hardware synth) or audio to audio (audio effects only,
 e.g. a vocal chain on a mic input). Patch changes in songs pick where it plays from and to.
-A device can only go where it gets what it takes; dropping an instrument on an instrument layers
-them.
+A device can only go where it gets what it takes; dropping an instrument on an instrument replaces it
+or layers them. Everything dropped is a copy.
 A chain slot can be:
 - a device;
 - a **rack**: layers that play in parallel. MIDI layers can have key ranges (a split);
-- another **preset**, inlined (no cycles).
+- a **patch block**: a copy of another patch's chain, as one block;
+- another **preset**, inlined by reference (no cycles).
+
+A **meter** sits on every cable of a patch: on MIDI, the velocity of the last note and a light for
+any message; on audio, left and right level from −60 to 0 dB, and at the output an over light.
+
+**Library**: patch files outside `presets/`, anywhere in the project folder or in folders added
+to Files, and Decent Sampler presets. A click plays one; a double-click (or Enter) copies it into
+the show and opens the copy, as does dragging it onto the patch strip. The library itself is
+never changed.
 
 **Control**: a knob the musician cares about, e.g. "Brightness". It drives one or more device
 parameters, each with its own range and curve (linear, exponential, logarithmic, S).

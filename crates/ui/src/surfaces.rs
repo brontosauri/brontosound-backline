@@ -25,12 +25,22 @@ pub(crate) struct Draw {
     pub(crate) picking: bool,
     /// Largest cell, in points.
     pub(crate) cell: Option<f32>,
+    /// The element of the control under the pointer: lit.
+    pub(crate) lit: Option<String>,
+    /// A patch's controls on it: elements have Map and Unmap menus, and `chosen` (the element
+    /// being mapped, highlighted) shows a trash button while something is on it.
+    pub(crate) mapping: bool,
+    pub(crate) chosen: Option<String>,
 }
 
 /// What happened on a surface.
 #[derive(Default)]
 pub(crate) struct Hit {
     pub(crate) clicked: Option<String>,
+    pub(crate) hovered: Option<String>,
+    /// An element's menu asked to map it, or to take its control off.
+    pub(crate) map: Option<String>,
+    pub(crate) unmap: Option<String>,
     /// Something dropped on an element.
     pub(crate) dropped: Option<(String, Drag)>,
     /// An element dragged to a new cell: (index, x, y).
@@ -46,6 +56,7 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
     let p = ui.painter().clone();
     let dragging = egui::DragAndDrop::has_payload_of_type::<Drag>(ui.ctx());
     let mut hit = Hit::default();
+    let mut trash = None;
     for (i, e) in s.elements.iter().enumerate() {
         let (w, h) = e.kind.size();
         let r = Rect::from_min_size(rect.min + vec2(e.x * cell, e.y * cell), vec2(w * cell, h * cell));
@@ -60,10 +71,36 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
         if resp.clicked() || resp.drag_started() {
             hit.clicked = Some(e.id.clone());
         }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &e.id));
+        if resp.hovered() {
+            hit.hovered = Some(e.id.clone());
+        }
+        if opts.chosen.as_deref() == Some(e.id.as_str()) {
+            p.rect(r.shrink(1.0), 10.0, theme::ACCENT_FILL, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+        } else if opts.lit.as_deref() == Some(e.id.as_str()) {
+            p.rect(r.shrink(1.0), 10.0, theme::ACCENT_FILL, Stroke::new(1.5, theme::ACCENT_EDGE), StrokeKind::Inside);
+        }
         if let Some(d) = resp.dnd_release_payload::<Drag>() {
             hit.dropped = Some((e.id.clone(), (*d).clone()));
         }
         let info = label(&e.id);
+        if opts.mapping {
+            let mapped = info.is_some();
+            resp.context_menu(|ui| {
+                ui.set_width(180.0);
+                if widgets::action(ui, Icon::Surface, "Map").clicked() {
+                    hit.map = Some(e.id.clone());
+                }
+                ui.add_enabled_ui(mapped, |ui| {
+                    if widgets::action(ui, Icon::Close, "Unmap").clicked() {
+                        hit.unmap = Some(e.id.clone());
+                    }
+                });
+            });
+            if mapped && opts.chosen.as_deref() == Some(e.id.as_str()) {
+                trash = Some((e.id.clone(), r));
+            }
+        }
         let target = (dragging || opts.picking) && resp.contains_pointer();
         let lit = info.is_some() || target;
         let ring = if lit {
@@ -136,6 +173,25 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
             p.galley(chip.min + vec2(8.0, 3.0), g, theme::ON_ACCENT);
         }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    // Over the elements around it: a trash under the element being mapped takes its control off.
+    if let Some((id, r)) = trash {
+        let b = Rect::from_center_size(pos2(r.center().x, r.bottom() + 11.0), Vec2::splat(22.0));
+        let resp = ui.interact(b, ui.scope_id().with(("unmap", &id)), Sense::click());
+        let hot = resp.hovered();
+        p.rect(
+            b,
+            6.0,
+            if hot { theme::PROBLEM_FILL } else { theme::CARD },
+            Stroke::new(1.0, theme::LINE),
+            StrokeKind::Inside,
+        );
+        icons::paint(&p, b.shrink(4.0), Icon::Trash, if hot { theme::PROBLEM_LIGHT } else { theme::TEXT2 });
+        let label = format!("Unmap {id}");
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if resp.on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            hit.unmap = Some(id);
+        }
     }
     hit
 }

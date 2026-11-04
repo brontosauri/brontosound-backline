@@ -1,14 +1,27 @@
 //! Device chains on the audio thread.
 
+use crate::meter::Tap;
 use backline_devices::{MAX_EVENTS, MidiEvent, MidiFx, Plugin, Transport, sort_events};
 
 pub(crate) const MAX_BLOCK: usize = 512;
 pub(crate) const CHANNELS: usize = 2;
 
 pub(crate) enum Node {
-    Audio { plugin: Box<dyn Plugin>, instrument: bool, bypass: bool },
-    Midi { fx: Box<dyn MidiFx>, bypass: bool },
-    Layers { layers: Vec<Layer>, midi_out: bool },
+    Audio {
+        plugin: Box<dyn Plugin>,
+        instrument: bool,
+        bypass: bool,
+    },
+    Midi {
+        fx: Box<dyn MidiFx>,
+        bypass: bool,
+    },
+    Layers {
+        layers: Vec<Layer>,
+        midi_out: bool,
+    },
+    /// Measures the signal here; not a device.
+    Tap(Box<Tap>),
 }
 
 pub(crate) struct Layer {
@@ -43,6 +56,7 @@ impl Chain {
     pub(crate) fn process(&mut self, io: &mut [Vec<f32>], frames: usize, events: &mut Vec<MidiEvent>, t: &Transport) {
         for node in &mut self.nodes {
             match node {
+                Node::Tap(tap) => tap.measure(io, frames, events),
                 Node::Midi { fx, bypass } => {
                     if !*bypass {
                         fx.process(events, frames, t);
@@ -117,6 +131,9 @@ impl Chain {
                         return Some(found);
                     }
                 }
+                continue;
+            }
+            if matches!(node, Node::Tap(_)) {
                 continue;
             }
             if *i == 0 {

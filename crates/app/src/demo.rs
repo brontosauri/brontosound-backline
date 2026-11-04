@@ -41,7 +41,8 @@ fn midi(file: &str, player: &str) -> BlockKind {
 
 pub fn project(root: &Path) -> Project {
     let mut p = Project::new(root.to_path_buf());
-    p.meta = Meta { default_setlist: Some("Tonight".into()) };
+    let order = ["Stage Piano", "Juno Pad", "Piano + Lead", "Lead", "808 Kit"];
+    p.meta = Meta { default_setlist: Some("Tonight".into()), patches: order.map(String::from).to_vec() };
 
     let pad = preset(
         vec![
@@ -92,33 +93,21 @@ pub fn project(root: &Path) -> Project {
     );
     p.presets.insert("Lead".into(), lead);
 
+    // Layers hold copies of patches' chains, not references to them.
+    let layer = |name: &str, keys: [u8; 2], volume_db: f32, chain: &[Slot]| Layer {
+        name: name.into(),
+        keys,
+        volume_db,
+        chain: chain.to_vec(),
+        ..Default::default()
+    };
+    let piano_chain = p.presets.get("Stage Piano").map(|x| x.chain.clone()).unwrap_or_default();
+    let lead_chain = p.presets.get("Lead").map(|x| x.chain.clone()).unwrap_or_default();
     let split = Slot {
         id: "split".into(),
         bypass: false,
         kind: SlotKind::Layers {
-            layers: vec![
-                Layer {
-                    name: "Piano".into(),
-                    keys: [0, 59],
-                    chain: vec![Slot {
-                        id: "piano".into(),
-                        bypass: false,
-                        kind: SlotKind::Preset { preset: "Stage Piano".into() },
-                    }],
-                    ..Default::default()
-                },
-                Layer {
-                    name: "Lead".into(),
-                    keys: [60, 127],
-                    volume_db: -3.0,
-                    chain: vec![Slot {
-                        id: "lead".into(),
-                        bypass: false,
-                        kind: SlotKind::Preset { preset: "Lead".into() },
-                    }],
-                    ..Default::default()
-                },
-            ],
+            layers: vec![layer("Piano", [0, 59], 0.0, &piano_chain), layer("Lead", [60, 127], -3.0, &lead_chain)],
         },
     };
     p.presets.insert("Piano + Lead".into(), preset(vec![split], Vec::new()));

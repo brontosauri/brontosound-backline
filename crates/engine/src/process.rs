@@ -255,6 +255,12 @@ pub(crate) enum Msg {
         gain: f32,
     },
     Controls(usize, Vec<ControlRt>),
+    /// Turns control `control` of `inst` to `travel` (0..1), as its surface element would.
+    Turn {
+        inst: usize,
+        control: usize,
+        travel: f32,
+    },
     Song(Option<Box<SongRt>>),
     Routing(Box<Routing>),
     Play,
@@ -386,6 +392,16 @@ impl Process {
                         std::mem::swap(&mut x.controls, &mut c);
                     }
                     self.trash(Garbage::Controls(c));
+                }
+                Msg::Turn { inst, control, travel } => {
+                    if let Some(x) = self.inst(inst)
+                        && let Some(c) = x.controls.get(control)
+                    {
+                        for t in &c.targets {
+                            x.chain.set_param(t.device, t.param, t.min + (t.max - t.min) * t.curve.apply(travel));
+                        }
+                        let _ = self.ports.events.try_send(Event::Control { inst, control, value: travel });
+                    }
                 }
                 Msg::Song(new) => {
                     self.stop_players();

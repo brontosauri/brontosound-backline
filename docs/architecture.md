@@ -36,7 +36,8 @@ Each crate depends only on crates above it in this table. From Soundcraft (git d
 - **UI**: owns `App` behind a mutex shared with the MCP HTTP thread.
 - **Audio**: cpal callback running `Process` (`crates/engine/src/process.rs`). It receives
   messages through bounded channels, sends replaced objects back to be freed on the UI thread,
-  publishes position and tempo through atomics. No locks are waited on, no allocation in steady
+  publishes position and tempo through atomics, and the level at each meter tap (`meter.rs`: a tap after every
+  slot, read by the UI with `Engine::levels`). No locks are waited on, no allocation in steady
   state. Without an audio device a timer thread runs it silently, so MIDI and the transport
   still work.
 - **MIDI in**: midir callbacks push messages to the audio thread. **MIDI out**: a thread sends

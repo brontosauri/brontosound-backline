@@ -2,15 +2,23 @@
 //! and instantiates devices.
 
 use crate::chain::{CHANNELS, Chain, Layer, MAX_BLOCK, Node};
+use crate::meter::{Meter, Tap};
 use backline_devices::{self as dev, Device, Kind, PluginEditor, PluginStateReader};
 use backline_model::{Project, Slot, SlotKind};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// A resolved chain node: what to build, before building it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Spec {
     Device(Dev),
-    Layers { layers: Vec<LayerSpec>, midi_out: bool },
+    Layers {
+        layers: Vec<LayerSpec>,
+        midi_out: bool,
+    },
+    /// A meter. Named by where it sits: after slot `id`, at the end of layer `k` of rack
+    /// `id` (`id/k`), or at the chain's input (`""`).
+    Tap(String),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,7 +47,18 @@ fn flow_name(midi: bool) -> &'static str {
     if midi { "MIDI" } else { "audio" }
 }
 
+/// Drops the taps of an inlined preset: they name its slots, not the owner's.
+fn untap(nodes: &mut Vec<Spec>) {
+    nodes.retain(|n| !matches!(n, Spec::Tap(_)));
+    for n in nodes {
+        if let Spec::Layers { layers, .. } = n {
+            layers.iter_mut().for_each(|l| untap(&mut l.nodes));
+        }
+    }
+}
+
 /// Resolves `slots` (inlining preset references) and checks that each slot gets what it takes.
+/// A tap follows each slot.
 pub(crate) fn resolve(
     project: &Project,
     owner: &str,
@@ -71,8 +90,9 @@ pub(crate) fn resolve(
             SlotKind::Layers { layers } => {
                 let mut specs = Vec::new();
                 let mut lflow: Flow = None;
-                for l in layers {
-                    let (n, f) = resolve(project, owner, &l.chain, stack)?;
+                for (k, l) in layers.iter().enumerate() {
+                    let (mut n, f) = resolve(project, owner, &l.chain, stack)?;
+                    n.push(Spec::Tap(format!("{}/{k}", s.id)));
                     if let Some(f) = f {
                         if lflow.is_some_and(|x| x != f) {
                             return Err(format!("layers of `{}` mix different inputs or outputs", s.id));
@@ -92,8 +112,11 @@ pub(crate) fn resolve(
                 stack.push(preset.clone());
                 let r = resolve(project, &format!("preset/{preset}"), &p.chain, stack);
                 stack.pop();
-                r?
+                let (mut nodes, f) = r?;
+                untap(&mut nodes);
+                (nodes, f)
             }
+            SlotKind::Chain { chain, .. } => resolve(project, owner, chain, stack)?,
         };
         if let (Some((_, out)), Some((sin, _))) = (flow, sflow)
             && out != sin
@@ -105,6 +128,7 @@ pub(crate) fn resolve(
             (f, None) | (None, f) => f,
         };
         nodes.append(&mut sub);
+        nodes.push(Spec::Tap(s.id.clone()));
     }
     Ok((nodes, flow))
 }
@@ -118,6 +142,7 @@ pub(crate) fn same_shape(a: &[Spec], b: &[Spec]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(x, y)| match (x, y) {
             (Spec::Device(d), Spec::Device(e)) => d.plugin == e.plugin && d.owner == e.owner && d.slot == e.slot,
+            (Spec::Tap(a), Spec::Tap(b)) => a == b,
             (Spec::Layers { layers: l, midi_out: m }, Spec::Layers { layers: k, midi_out: n }) => {
                 m == n
                     && l.len() == k.len()
@@ -136,6 +161,7 @@ pub(crate) fn devices(nodes: &[Spec]) -> Vec<&Dev> {
         match n {
             Spec::Device(d) => out.push(d),
             Spec::Layers { layers, .. } => layers.iter().for_each(|l| out.extend(devices(&l.nodes))),
+            Spec::Tap(_) => {}
         }
     }
     out
@@ -147,8 +173,13 @@ pub(crate) struct Handles {
     pub(crate) state: Option<Box<dyn PluginStateReader>>,
 }
 
-/// Creates the devices. `handles` gets one entry per device, depth first.
-pub(crate) fn instantiate(nodes: &[Spec], sr: f32, handles: &mut Vec<Handles>) -> Result<Chain, String> {
+/// Creates the devices. `handles` gets one entry per device, depth first; `taps` each meter.
+pub(crate) fn instantiate(
+    nodes: &[Spec],
+    sr: f32,
+    handles: &mut Vec<Handles>,
+    taps: &mut Vec<(String, Arc<Meter>)>,
+) -> Result<Chain, String> {
     let mut chain = Chain::default();
     for n in nodes {
         match n {
@@ -179,9 +210,14 @@ pub(crate) fn instantiate(nodes: &[Spec], sr: f32, handles: &mut Vec<Handles>) -
             Spec::Layers { layers, midi_out } => {
                 let mut built = Vec::new();
                 for l in layers {
-                    built.push(Layer::new(l.keys, l.gain, instantiate(&l.nodes, sr, handles)?));
+                    built.push(Layer::new(l.keys, l.gain, instantiate(&l.nodes, sr, handles, taps)?));
                 }
                 chain.nodes.push(Node::Layers { layers: built, midi_out: *midi_out });
+            }
+            Spec::Tap(key) => {
+                let meter = Arc::new(Meter::default());
+                taps.push((key.clone(), Arc::clone(&meter)));
+                chain.nodes.push(Node::Tap(Box::new(Tap::new(meter))));
             }
         }
     }

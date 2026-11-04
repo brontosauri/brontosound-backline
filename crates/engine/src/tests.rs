@@ -38,8 +38,34 @@ fn piano() -> Box<Instance> {
         state: None,
         bypass: false,
     })];
-    let chain = instantiate(&nodes, 48_000.0, &mut Vec::new()).unwrap();
+    let chain = instantiate(&nodes, 48_000.0, &mut Vec::new(), &mut Vec::new()).unwrap();
     Box::new(Instance::new(chain, true, false, Route::audio([0, 1]), Arc::default()))
+}
+
+#[test]
+fn taps_measure_midi_before_and_audio_after() {
+    let mut p = backline_model::Project::new("/tmp".into());
+    let mut preset = backline_model::Preset::default();
+    preset.chain.push(backline_model::Slot::device("piano", "stage_piano"));
+    p.presets.insert("Piano".into(), preset.clone());
+    let (mut nodes, _) = crate::rig::resolve(&p, "preset/Piano", &preset.chain, &mut Vec::new()).unwrap();
+    nodes.insert(0, Spec::Tap(String::new()));
+    let mut taps = Vec::new();
+    let mut chain = instantiate(&nodes, 48_000.0, &mut Vec::new(), &mut taps).unwrap();
+    assert_eq!(taps.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), ["", "piano"]);
+    let mut io = crate::chain::buffer();
+    let mut events = Vec::with_capacity(backline_devices::MAX_EVENTS);
+    events.push(backline_devices::MidiEvent { offset: 0, msg: [0x90, 60, 96] });
+    let t = backline_devices::Transport::default();
+    for _ in 0..8 {
+        chain.process(&mut io, 256, &mut events, &t);
+    }
+    let level = |k: &str| taps.iter().find(|t| t.0 == k).map(|t| t.1.read()).unwrap();
+    let input = level("");
+    assert_eq!((input.velocity, input.held, input.midi), (96, 96, true));
+    let out = level("piano");
+    assert!(out.peak[0] > 0.0 && out.rms[0] > 0.0 && !out.midi, "{out:?}");
+    assert_eq!(level("piano").peak, [0.0, 0.0], "a read resets the peaks");
 }
 
 /// An instance with no devices that sends its MIDI to output port 0.
@@ -172,6 +198,17 @@ fn surface_controls_drive_params() {
     h.midi_in.send((0, [0xB0, 74, 127])).unwrap();
     render(&mut h, 64);
     assert!(h.events.try_iter().any(|e| e == Event::Control { inst: 0, control: 0, value: 1.0 }));
+}
+
+#[test]
+fn controls_turn_from_the_screen() {
+    let mut h = harness();
+    h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
+    h.tx.send(Msg::Controls(0, vec![cutoff_control(&[])])).unwrap();
+    h.tx.send(Msg::Turn { inst: 0, control: 0, travel: 0.25 }).unwrap();
+    render(&mut h, 64);
+    assert_eq!(h.p.param(0, 0, "brightness"), Some(25.0));
+    assert!(h.events.try_iter().any(|e| e == Event::Control { inst: 0, control: 0, value: 0.25 }));
 }
 
 #[test]

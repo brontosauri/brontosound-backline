@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 pub struct Meta {
     /// Setlist the home page and stage mode start with.
     pub default_setlist: Option<String>,
+    /// The patches in show order (the Patches strip). Patches not listed follow, by name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub patches: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
@@ -223,6 +226,26 @@ impl Project {
             }
         }
         Ok(changed)
+    }
+
+    /// Every patch in show order: [`Meta::patches`], then the rest by name.
+    pub fn patch_order(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::with_capacity(self.presets.len());
+        for n in &self.meta.patches {
+            if self.presets.contains_key(n) && !out.contains(n) {
+                out.push(n.clone());
+            }
+        }
+        out.extend(self.presets.keys().filter(|n| !self.meta.patches.contains(n)).cloned());
+        out
+    }
+
+    /// Puts patch `name` at `index` of the show order.
+    pub fn move_patch(&mut self, name: &str, index: usize) {
+        let mut order = self.patch_order();
+        order.retain(|n| n != name);
+        order.insert(index.min(order.len()), name.to_string());
+        self.meta.patches = order;
     }
 
     /// A project surface, else a built-in one.

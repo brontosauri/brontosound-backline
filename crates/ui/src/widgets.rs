@@ -197,6 +197,29 @@ pub fn danger(ui: &mut Ui, icon: Icon, text: &str) -> Response {
     item_full(ui, false, Some(icon), text, None, theme::PROBLEM_TEXT)
 }
 
+/// A menu action with its keyboard shortcut on the right.
+pub fn action_key(ui: &mut Ui, icon: Icon, text: &str, key: &str, danger: bool) -> Response {
+    let color = if danger { theme::PROBLEM_TEXT } else { theme::TEXT };
+    let r = item_full(ui, false, Some(icon), text, None, color);
+    let at = pos2(r.rect.right() - 10.0, r.rect.center().y);
+    kbd(ui.painter(), at, Align2::RIGHT_CENTER, key);
+    r
+}
+
+/// A key name on a small outlined chip ("Del", "F2"); returns its rect.
+pub fn kbd(p: &Painter, at: Pos2, anchor: Align2, key: &str) -> Rect {
+    let g = theme::galley(p, key, 11.0, 500.0, 120.0);
+    let rect = anchor.anchor_size(at, vec2(g.size().x + 10.0, 18.0));
+    p.rect_stroke(rect, 5.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+    p.galley(rect.center() - g.size() / 2.0, g, theme::TEXT3);
+    rect
+}
+
+/// The platform's name for the command key plus `key`: "⌘D" or "Ctrl+D".
+pub fn cmd(key: &str) -> String {
+    if cfg!(target_os = "macos") { format!("⌘{key}") } else { format!("Ctrl+{key}") }
+}
+
 fn item_full(
     ui: &mut Ui,
     selected: bool,
@@ -284,6 +307,85 @@ pub fn combo(ui: &mut Ui, id: impl AsIdSalt, value: &mut String, options: &[Stri
         opts.insert(0, (value.clone(), value.clone()));
     }
     choose(ui, id, value, &opts, width)
+}
+
+/// The keyboard of a dialog's two buttons, Cancel and a red confirm: left and right (or Tab and
+/// Shift+Tab) move between them, Enter presses the one in focus; it starts on confirm. Read it
+/// first thing in the dialog, then draw [`Confirm::buttons`].
+pub struct Confirm {
+    id: egui::Id,
+    on_confirm: bool,
+    enter: bool,
+}
+
+impl Confirm {
+    /// `subject`: what the dialog asks about (each one starts on confirm).
+    pub fn read(ui: &mut Ui, subject: &str) -> Self {
+        let id = egui::Id::unique(("confirm", subject));
+        let mut on_confirm = ui.data(|d| d.get_temp(id)).unwrap_or(true);
+        let mut enter = false;
+        if !ui.ctx().any_popup_open() {
+            // The two buttons have the keys: no other widget keeps egui's focus.
+            if let Some(f) = ui.memory(|m| m.focused()) {
+                ui.memory_mut(|m| m.surrender_focus(f));
+            }
+            let moves = ui.input_mut(|i| {
+                [
+                    (egui::Modifiers::NONE, egui::Key::ArrowLeft),
+                    (egui::Modifiers::NONE, egui::Key::ArrowRight),
+                    (egui::Modifiers::NONE, egui::Key::Tab),
+                    (egui::Modifiers::SHIFT, egui::Key::Tab),
+                ]
+                .into_iter()
+                .filter(|(m, k)| i.consume_key(*m, *k))
+                .count()
+            });
+            on_confirm ^= moves % 2 == 1;
+            enter = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
+        }
+        ui.data_mut(|d| d.insert_temp(id, on_confirm));
+        Self { id, on_confirm, enter }
+    }
+
+    /// Cancel and `danger`, right-aligned. Returns `true` to go ahead, `false` to cancel.
+    pub fn buttons(self, ui: &mut Ui, danger: &str) -> Option<bool> {
+        let mut out = self.enter.then_some(self.on_confirm);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            if dialog_button(ui, danger, true, self.on_confirm).clicked() {
+                out = Some(true);
+            }
+            if dialog_button(ui, "Cancel", false, !self.on_confirm).clicked() {
+                out = Some(false);
+            }
+        });
+        if out.is_some() {
+            ui.data_mut(|d| d.remove::<bool>(self.id));
+        }
+        out
+    }
+}
+
+/// A dialog button; `focused` draws the ring that Enter presses.
+fn dialog_button(ui: &mut Ui, text: &str, danger: bool, focused: bool) -> Response {
+    let g = theme::galley(ui.painter(), text, 13.5, 650.0, 160.0);
+    // Clicks only: the dialog moves the focus itself.
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 32.0), Sense::CLICK);
+    let hot = resp.hovered();
+    let (fill, color) = match (danger, hot) {
+        (true, false) => (theme::PROBLEM_FILL, theme::PROBLEM_LIGHT),
+        (true, true) => (theme::PROBLEM_EDGE, theme::PROBLEM_LIGHT),
+        (false, false) => (theme::RAISED, theme::TEXT),
+        (false, true) => (theme::RAISED_HOVER, theme::TEXT),
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 8.0, fill);
+    p.galley(rect.center() - g.size() / 2.0, g, color);
+    if focused {
+        p.rect_stroke(rect.expand(3.0), 10.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+    }
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, focused, text));
+    resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// A one-line text field.
@@ -526,17 +628,55 @@ pub fn range(ui: &mut Ui, lo: &mut f32, hi: &mut f32, width: f32) -> Response {
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// A small knob without words over 0..1: drag up or right to turn it up.
+pub fn dial(ui: &mut Ui, t: &mut f32, size: f32, color: Color32) -> Response {
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click_and_drag());
+    if resp.dragged() {
+        let d = resp.drag_delta();
+        *t = (*t + (d.x - d.y) / 150.0).clamp(0.0, 1.0);
+        resp.mark_changed();
+    }
+    if ui.is_rect_visible(rect) {
+        let p = ui.painter();
+        let c = rect.center();
+        let r = size / 2.0 - 2.0;
+        let (a0, a1) = (0.75 * PI, 2.25 * PI);
+        arc(p, c, r, a0, a1, Stroke::new(3.0, theme::FIELD));
+        arc(p, c, r, a0, a0 + (a1 - a0) * t.clamp(0.0, 1.0), Stroke::new(3.0, color));
+        let hot = resp.hovered() || resp.dragged();
+        p.circle_filled(c, r - 4.5, if hot { theme::RAISED_HOVER } else { theme::HOVER });
+        let a = a0 + (a1 - a0) * *t;
+        let dir = vec2(a.cos(), a.sin());
+        p.line_segment([c + dir * (r * 0.2), c + dir * (r - 5.5)], Stroke::new(1.75, theme::TEXT2));
+    }
+    resp.on_hover_cursor(CursorIcon::Grab)
+}
+
 /// A parameter knob: drag up/down, double-click for the default. Name and value below.
 pub fn knob(ui: &mut Ui, value: &mut f32, info: &ParamInfo, color: Color32) -> Response {
-    knob_sized(ui, value, info, color, false)
+    knob_sized(ui, value, info, color, false, theme::TEXT3)
 }
 
-/// A smaller [`knob`], for device cards.
-pub fn knob_small(ui: &mut Ui, value: &mut f32, info: &ParamInfo, color: Color32) -> Response {
-    knob_sized(ui, value, info, color, true)
+/// A [`knob`] whose name is in `name_color` (amber: the hovered control turns it).
+pub fn knob_named(
+    ui: &mut Ui,
+    value: &mut f32,
+    info: &ParamInfo,
+    color: Color32,
+    small: bool,
+    name_color: Color32,
+) -> Response {
+    knob_sized(ui, value, info, color, small, name_color)
 }
 
-fn knob_sized(ui: &mut Ui, value: &mut f32, info: &ParamInfo, color: Color32, small: bool) -> Response {
+fn knob_sized(
+    ui: &mut Ui,
+    value: &mut f32,
+    info: &ParamInfo,
+    color: Color32,
+    small: bool,
+    name_color: Color32,
+) -> Response {
     if matches!(info.unit, Unit::Choice) && !info.choices.is_empty() {
         return choice(ui, value, info);
     }
@@ -564,16 +704,7 @@ fn knob_sized(ui: &mut Ui, value: &mut f32, info: &ParamInfo, color: Color32, sm
         p.circle_filled(c, inner, if resp.hovered() || resp.dragged() { theme::RAISED_HOVER } else { theme::HOVER });
         let max = rect.width() + 4.0;
         let (name_y, value_y, size) = if small { (40.0, 56.0, 11.5) } else { (56.0, 72.0, 12.0) };
-        theme::text_max(
-            p,
-            pos2(c.x, rect.top() + name_y),
-            Align2::CENTER_TOP,
-            info.name,
-            size,
-            400.0,
-            theme::TEXT3,
-            max,
-        );
+        theme::text_max(p, pos2(c.x, rect.top() + name_y), Align2::CENTER_TOP, info.name, size, 400.0, name_color, max);
         let v = info.format(*value);
         theme::text_max(
             p,
@@ -615,10 +746,6 @@ pub fn arc(p: &Painter, c: Pos2, r: f32, a0: f32, a1: f32, stroke: Stroke) {
     p.add(Shape::line(pts, stroke));
 }
 
-pub fn short(s: &str, n: usize) -> String {
-    if s.chars().count() <= n { s.to_string() } else { s.chars().take(n.saturating_sub(1)).collect::<String>() + "…" }
-}
-
 /// A small label on a fill (`K1` on amber: mapped to hardware).
 pub fn chip(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response {
     let g = theme::galley(ui.painter(), text, 12.0, 650.0, 220.0);
@@ -639,16 +766,6 @@ pub fn cursor(p: &Painter, x: f32, top: f32, bottom: f32, label: &str, within: R
     let chip = Rect::from_center_size(pos2(cx, top + 9.0), vec2(w, 18.0));
     p.rect_filled(chip, 6.0, theme::HOVER);
     p.galley(chip.center() - g.size() / 2.0, g, theme::TEXT);
-}
-
-/// A chip for something that is not there yet: dashed.
-pub fn chip_dashed(ui: &mut Ui, text: &str) -> Response {
-    let g = theme::galley(ui.painter(), text, 12.0, 600.0, 220.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 22.0), Sense::click());
-    let p = ui.painter();
-    dashed(p, rect, 6.0, theme::FAINT);
-    p.galley(rect.center() - g.size() / 2.0, g, theme::TEXT2);
-    resp
 }
 
 /// A dashed rounded outline.
@@ -749,13 +866,10 @@ pub fn label(ui: &mut Ui, text: &str) -> Response {
     ui.add(egui::Label::new(theme::t(text, 12.5, 400.0).color(theme::TEXT3)).truncate())
 }
 
-/// A cable between two parts of a chain: dashed pink carries MIDI, solid teal carries audio.
+/// A cable between two parts of a chain: pink carries MIDI, cyan carries audio.
 pub fn cable(p: &Painter, a: Pos2, b: Pos2, midi: bool) {
-    if midi {
-        p.extend(Shape::dashed_line(&[a, b], Stroke::new(2.0, theme::MIDI.color), 6.0, 4.0));
-    } else {
-        p.line_segment([a, b], Stroke::new(2.0, theme::AUDIO.color));
-    }
+    let color = if midi { theme::MIDI.color } else { theme::AUDIO.color };
+    p.line_segment([a, b], Stroke::new(2.0, color));
 }
 
 /// The first letter in upper case: messages from the system read as sentences.

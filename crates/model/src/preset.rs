@@ -57,6 +57,13 @@ pub enum SlotKind {
     Layers { layers: Vec<Layer> },
     /// Another preset's chain, inlined.
     Preset { preset: String },
+    /// A copy of a patch's chain, as one block (a *patch block*). `name`: the patch it was copied
+    /// from; changing that patch later does not change this copy.
+    Chain {
+        #[serde(default)]
+        name: String,
+        chain: Vec<Slot>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -200,16 +207,41 @@ impl Slot {
             _ => None,
         }
     }
+
+    /// The chains inside this slot: a rack's layers, a patch block's chain.
+    pub fn chains(&self) -> Vec<&Vec<Slot>> {
+        match &self.kind {
+            SlotKind::Layers { layers } => layers.iter().map(|l| &l.chain).collect(),
+            SlotKind::Chain { chain, .. } => vec![chain],
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn chains_mut(&mut self) -> Vec<&mut Vec<Slot>> {
+        match &mut self.kind {
+            SlotKind::Layers { layers } => layers.iter_mut().map(|l| &mut l.chain).collect(),
+            SlotKind::Chain { chain, .. } => vec![chain],
+            _ => Vec::new(),
+        }
+    }
 }
 
-/// Depth-first walk over every slot in `chain`, layers included.
+/// Depth-first walk over every slot in `chain`, layers and patch blocks included.
 pub fn walk<'a>(chain: &'a [Slot], f: &mut impl FnMut(&'a Slot)) {
     for slot in chain {
         f(slot);
-        if let SlotKind::Layers { layers } = &slot.kind {
-            for layer in layers {
-                walk(&layer.chain, f);
-            }
+        for c in slot.chains() {
+            walk(c, f);
+        }
+    }
+}
+
+/// Mutable depth-first walk.
+pub fn walk_mut(chain: &mut [Slot], f: &mut impl FnMut(&mut Slot)) {
+    for slot in chain {
+        f(slot);
+        for c in slot.chains_mut() {
+            walk_mut(c, f);
         }
     }
 }
@@ -220,12 +252,32 @@ pub fn find_mut<'a>(chain: &'a mut [Slot], id: &str) -> Option<&'a mut Slot> {
         if slot.id == id {
             return Some(slot);
         }
-        if let SlotKind::Layers { layers } = &mut slot.kind {
-            for layer in layers {
-                if let Some(s) = find_mut(&mut layer.chain, id) {
-                    return Some(s);
-                }
+        for c in slot.chains_mut() {
+            if let Some(s) = find_mut(c, id) {
+                return Some(s);
             }
+        }
+    }
+    None
+}
+
+/// The chain holding the slot `id`, anywhere in `chain`, and its index there.
+pub fn parent_mut<'a>(chain: &'a mut Vec<Slot>, id: &str) -> Option<(&'a mut Vec<Slot>, usize)> {
+    if let Some(i) = chain.iter().position(|s| s.id == id) {
+        return Some((chain, i));
+    }
+    chain.iter_mut().flat_map(Slot::chains_mut).find_map(|c| parent_mut(c, id))
+}
+
+/// Ids of the slots holding `id`, outermost first; `None` when it isn't in `chain`.
+pub fn path_to(chain: &[Slot], id: &str) -> Option<Vec<String>> {
+    for s in chain {
+        if s.id == id {
+            return Some(Vec::new());
+        }
+        if let Some(mut p) = s.chains().into_iter().find_map(|c| path_to(c, id)) {
+            p.insert(0, s.id.clone());
+            return Some(p);
         }
     }
     None
@@ -274,6 +326,28 @@ mod tests {
         assert!(matches!(l.kind, SlotKind::Layers { .. }));
         let p: Slot = serde_json::from_str(r#"{"id":"p","preset":"Pad"}"#).unwrap();
         assert!(matches!(p.kind, SlotKind::Preset { .. }));
+        let c: Slot =
+            serde_json::from_str(r#"{"id":"c","name":"Pad","chain":[{"id":"r","plugin":"maximizer"}]}"#).unwrap();
+        assert!(matches!(&c.kind, SlotKind::Chain { chain, .. } if chain.len() == 1));
+    }
+
+    #[test]
+    fn paths_reach_nested_slots() {
+        let inner = Slot {
+            id: "c".into(),
+            bypass: false,
+            kind: SlotKind::Chain { name: "Pad".into(), chain: vec![Slot::device("r", "maximizer")] },
+        };
+        let rack = Slot {
+            id: "rack".into(),
+            bypass: false,
+            kind: SlotKind::Layers { layers: vec![Layer { chain: vec![inner], ..Default::default() }] },
+        };
+        let mut chain = vec![Slot::device("s", "mono_synth"), rack];
+        assert_eq!(path_to(&chain, "r"), Some(vec!["rack".to_string(), "c".to_string()]));
+        assert_eq!(path_to(&chain, "s"), Some(Vec::new()));
+        assert_eq!(path_to(&chain, "x"), None);
+        assert_eq!(parent_mut(&mut chain, "r").map(|(c, i)| (c.len(), i)), Some((1, 0)));
     }
 
     #[test]

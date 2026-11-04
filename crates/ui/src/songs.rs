@@ -86,7 +86,6 @@ pub(crate) fn new_song(app: &mut App, ctx: &egui::Context) {
 
 pub fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
     browser::show(ui, app, v, services, browser::Footer::Hint("Drag a clip, patch or scene onto the timeline."));
-    browser::import_pending(ui, app);
     let Some(song) = app.ui.song.clone().filter(|s| app.project.songs.contains_key(s)) else {
         ui.add_space(80.0);
         ui.vertical_centered(|ui| {
@@ -954,7 +953,9 @@ fn new_block(app: &mut App, drag: &Drag, row: u32, at: f64, tempo: &TempoMap) ->
                 )
             }
         }
-        Drag::Device(_) | Drag::Song(_) | Drag::Control(_) | Drag::Row(_) => return None,
+        Drag::Device(_) | Drag::Song(_) | Drag::Control(_) | Drag::Row(_) | Drag::PatchFile(_) | Drag::Tile(_) => {
+            return None;
+        }
     };
     Some(Block { row, at, len, kind })
 }

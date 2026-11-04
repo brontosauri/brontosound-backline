@@ -7,7 +7,7 @@ within a second and picks up files edited outside it every two seconds. A file t
 parse is reported and never overwritten.
 
 ```text
-project.json                     {"default_setlist": "Tonight"}
+project.json                     {"default_setlist": "Tonight", "patches": ["Stage Piano", "Juno Pad"]}
 presets/<name>.json              Preset
 audio-players/<name>.json        AudioPlayer
 midi-players/<name>.json         MidiPlayer
@@ -41,8 +41,12 @@ Missing fields take their defaults. Types: `crates/model/src`.
 }
 ```
 
-A slot has an `id` (unique in the preset) and one of `plugin` (+ `params`, `state`), `layers` or
-`preset`. Param values are in the device's units (Hz, ms, dB...); `describe_device` (MCP) lists
+`patches` in `project.json` is the show order of the Patches strip; patches it leaves out follow
+by name.
+
+A slot has an `id` (unique in the preset) and one of `plugin` (+ `params`, `state`), `layers`,
+`preset` (a reference to another preset) or `chain` (a *patch block*: a copy of a patch's chain,
+`name` saying which patch it was copied from). Param values are in the device's units (Hz, ms, dB...); `describe_device` (MCP) lists
 them. `state` is an external plugin's opaque state, base64. Plugin ids: built-ins by name
 (`mono_synth`), external ones as `clap:<id>`, `vst3:<class id>`, `au:<type>:<sub>:<maker>`,
 Decent Sampler presets as `ds:<path>` relative to the project or a library folder.

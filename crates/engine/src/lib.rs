@@ -8,16 +8,18 @@
 mod chain;
 mod clips;
 mod io;
+mod meter;
 mod process;
 mod rig;
 
 pub use clips::{AudioClip, Clips, MidiClip, load_audio, load_midi};
 pub use io::{AudioStatus, audio_devices};
+pub use meter::Level;
 pub use process::{Action, Event, Shared};
 pub use rig::Flow;
 
 use backline_devices::PluginStateReader;
-use backline_model::{ALL_INPUTS, BlockKind, MidiCtl, Project, Settings, Slot, SlotKind, Song, flatten};
+use backline_model::{ALL_INPUTS, BlockKind, MidiCtl, Preset, Project, Settings, Slot, SlotKind, Song, flatten};
 use process::{ControlRt, Garbage, Instance, Item, ItemKind, Msg, Ports, Process, Route, Routing, SongRt, TargetRt};
 use rig::{Dev, Spec, db_gain, devices, instantiate, resolve, same_shape};
 use std::collections::{BTreeMap, HashMap};
@@ -113,6 +115,8 @@ pub struct Engine {
     generation: u64,
     built: HashMap<usize, Built>,
     meters: HashMap<usize, Arc<AtomicU32>>,
+    /// Instance → its taps (see [`Engine::levels`]).
+    taps: HashMap<usize, Vec<(String, Arc<meter::Meter>)>>,
     routing: Option<RoutingKey>,
     bus_names: Vec<String>,
     song: Option<SongKey>,
@@ -121,8 +125,8 @@ pub struct Engine {
     /// Bus index → instance playing on it.
     slots: BTreeMap<usize, usize>,
     audition: Option<usize>,
-    /// The device the browser previews.
-    preview: Option<String>,
+    /// The patch the browser previews.
+    preview: Option<Preset>,
 }
 
 const QUEUE: usize = 4096;
@@ -171,6 +175,7 @@ impl Engine {
             generation: 0,
             built: HashMap::new(),
             meters: HashMap::new(),
+            taps: HashMap::new(),
             routing: None,
             bus_names: Vec::new(),
             song: None,
@@ -255,13 +260,20 @@ impl Engine {
         }
     }
 
-    /// Plays instrument `device` on its own, out of Master: the browser's preview. `None`
-    /// removes it.
-    pub fn preview(&mut self, settings: &Settings, device: Option<&str>) {
-        self.preview = device.map(String::from);
-        match device {
-            Some(id) => {
-                let spec = self.preview_spec(settings, id);
+    /// Turns control `control` of instance `key` to `travel` (0..1), as its surface element
+    /// would: for trying a control from the screen.
+    pub fn turn(&self, key: &str, control: usize, travel: f32) {
+        if let Some(&inst) = self.keys.get(key) {
+            self.send(Msg::Turn { inst, control, travel: travel.clamp(0.0, 1.0) });
+        }
+    }
+
+    /// Plays `patch` on its own, out of Master: the browser's preview. `None` removes it.
+    pub fn preview(&mut self, project: &Project, settings: &Settings, patch: Option<Preset>) {
+        self.preview = patch;
+        match &self.preview {
+            Some(p) => {
+                let spec = self.spec(project, settings, PREVIEW, &p.chain, None, p.volume_db, false, None);
                 self.apply(PREVIEW, spec, false);
             }
             None => self.remove(PREVIEW),
@@ -273,24 +285,11 @@ impl Engine {
         self.midi(PREVIEW, msg);
     }
 
-    fn preview_spec(&self, settings: &Settings, id: &str) -> Result<InstSpec, String> {
-        let dev = Dev {
-            owner: PREVIEW.into(),
-            slot: PREVIEW.into(),
-            plugin: id.into(),
-            kind: backline_devices::Kind::Instrument,
-            params: BTreeMap::new(),
-            state: None,
-            bypass: false,
-        };
-        let route = self.route(settings, backline_model::MASTER, false)?;
-        Ok(InstSpec { nodes: vec![Spec::Device(dev)], midi_in: true, midi_out: false, gain: 1.0, route })
-    }
-
     fn remove(&mut self, key: &str) {
         if let Some(i) = self.keys.remove(key) {
             self.built.remove(&i);
             self.meters.remove(&i);
+            self.taps.remove(&i);
             self.errors.remove(key);
             self.send(Msg::Instance(i, None));
             self.generation += 1;
@@ -303,6 +302,13 @@ impl Engine {
             .get(key)
             .and_then(|i| self.meters.get(i))
             .map_or(0.0, |m| f32::from_bits(m.swap(0, Ordering::Relaxed)))
+    }
+
+    /// What each tap of instance `key` saw since the last call: after slot `id` (`id`), at the
+    /// end of a rack's layer `k` (`id/k`), and at the input (`""`).
+    pub fn levels(&self, key: &str) -> Vec<(String, Level)> {
+        let taps = self.keys.get(key).and_then(|i| self.taps.get(i));
+        taps.map(|t| t.iter().map(|(k, m)| (k.clone(), m.read())).collect()).unwrap_or_default()
     }
 
     /// Instance index of a key (matches [`Event::Control`]'s `inst`).
@@ -466,8 +472,9 @@ impl Engine {
             let spec = self.spec(project, settings, &key, &chain, None, db, false, Some(&p.output));
             wanted.push((key, spec, false));
         }
-        if let Some(id) = self.preview.clone() {
-            wanted.push((PREVIEW.to_string(), self.preview_spec(settings, &id), false));
+        if let Some(p) = &self.preview {
+            let spec = self.spec(project, settings, PREVIEW, &p.chain, None, p.volume_db, false, None);
+            wanted.push((PREVIEW.to_string(), spec, false));
         }
         let keep: Vec<String> = wanted.iter().map(|w| w.0.clone()).collect();
         for (key, spec, copy) in wanted {
@@ -503,7 +510,8 @@ impl Engine {
         output: Option<&str>,
     ) -> Result<InstSpec, String> {
         let mut stack: Vec<String> = preset.map(String::from).into_iter().collect();
-        let (nodes, flow) = resolve(project, key, chain, &mut stack)?;
+        let (mut nodes, flow) = resolve(project, key, chain, &mut stack)?;
+        nodes.insert(0, Spec::Tap(String::new()));
         let (midi_in, midi_out) = flow.unwrap_or((true, false));
         let route = match output {
             Some(o) => self.route(settings, o, midi_out)?,
@@ -590,9 +598,11 @@ impl Engine {
             return;
         }
         let mut handles = Vec::new();
+        let mut taps = Vec::new();
         let sr = if self.status.sample_rate > 0 { self.status.sample_rate as f32 } else { 48_000.0 };
-        match instantiate(&spec.nodes, sr, &mut handles) {
+        match instantiate(&spec.nodes, sr, &mut handles, &mut taps) {
             Ok(chain) => {
+                self.taps.insert(idx, taps);
                 let meter = Arc::clone(self.meters.entry(idx).or_default());
                 let mut inst = Instance::new(chain, spec.midi_in, spec.midi_out, spec.route, meter);
                 inst.gain = spec.gain;

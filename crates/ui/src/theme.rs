@@ -28,6 +28,8 @@ pub const RAISED_HOVER: Color32 = hex(0x3A3B4D);
 pub const GHOST_HOVER: Color32 = hex(0x2B2C3A);
 /// Dashed drop zones, empty knob rings.
 pub const DASH: Color32 = hex(0x46485C);
+/// Dashed outlines that must stand out: what pick mode can pick.
+pub const DASH_STRONG: Color32 = hex(0x55566C);
 /// Neutral value fills (sliders, faders).
 pub const VALUE: Color32 = hex(0x8E90A8);
 pub const FIELD_HOVER: Color32 = hex(0x4A4B5E);
