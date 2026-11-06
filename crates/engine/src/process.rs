@@ -7,12 +7,12 @@
 use crate::chain::{Chain, MAX_BLOCK, buffer, clear};
 use crate::clips::{AudioClip, MidiClip};
 use backline_devices::{MAX_EVENTS, MidiEvent, Transport, sort_events};
-use backline_model::{Curve, MidiCtl, TempoMap};
+use backline_model::{Curve, Fade, MidiCtl, TempoMap, Warp, WarpMode};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender};
 
-/// Most instances (presets and players) a project can load.
+/// Most instances (patches and their copies) a project can load.
 pub(crate) const MAX_INSTANCES: usize = 1024;
 const MAX_SLOTS: usize = 64;
 /// Most audio channels one output bus can have.
@@ -21,6 +21,8 @@ const MAX_OUT: usize = 8;
 const TAIL_BLOCKS: u32 = 1000;
 /// Beats closer than this are the same point.
 const EPS: f64 = 1e-9;
+/// The shortest fade at a clip's ends, in seconds: cuts never click.
+const DECLICK: f64 = 0.005;
 
 /// State the UI reads without locking.
 #[derive(Default)]
@@ -35,6 +37,8 @@ pub struct Shared {
     jumping: AtomicBool,
     jump_to: AtomicU64,
     jump_at: AtomicU64,
+    /// A clip is playing on its own.
+    listening: AtomicBool,
 }
 
 impl Shared {
@@ -51,6 +55,10 @@ impl Shared {
     /// DSP load, 0..1 (1 = the whole block time).
     pub fn load(&self) -> f32 {
         self.load.load(Ordering::Relaxed) as f32 / 1000.0
+    }
+    /// Whether a clip previewed with [`crate::Engine::listen`] is still playing.
+    pub fn listening(&self) -> bool {
+        self.listening.load(Ordering::Relaxed)
     }
     /// The jump waiting for the playhead: (to, at) in beats.
     pub fn jump(&self) -> Option<(f64, f64)> {
@@ -221,13 +229,142 @@ pub(crate) struct SongRt {
 pub(crate) struct Item {
     pub(crate) at: f64,
     pub(crate) len: f64,
+    /// Beats cut off its start: it plays from `at + skip`.
+    pub(crate) skip: f64,
     pub(crate) kind: ItemKind,
 }
 
 pub(crate) enum ItemKind {
     Preset { bus: usize, channel: Option<u8>, inst: usize, route: Route },
-    Audio { clip: Arc<AudioClip>, inst: usize, gain: f32, looped: bool },
-    Midi { clip: Arc<MidiClip>, inst: usize, transpose: i8, loop_len: Option<f64> },
+    Audio(Box<AudioRt>),
+    Midi { clip: Arc<MidiClip>, inst: usize, transpose: i8, loop_len: Option<f64>, offset: f64 },
+}
+
+/// An audio clip as it plays.
+pub(crate) struct AudioRt {
+    pub(crate) clip: Arc<AudioClip>,
+    pub(crate) inst: usize,
+    pub(crate) gain: f32,
+    pub(crate) looped: bool,
+    pub(crate) reverse: bool,
+    /// Seconds of the file where it starts.
+    pub(crate) offset: f64,
+    /// Transpose and detune as a speed. Warp off: how fast the file plays. On: its pitch.
+    pub(crate) speed: f64,
+    pub(crate) fade_in: Fade,
+    pub(crate) fade_out: Fade,
+    pub(crate) warp: Option<Warp>,
+}
+
+/// A clip playing on its own.
+pub(crate) struct Listening {
+    clip: Arc<AudioClip>,
+    route: Route,
+    /// In file frames.
+    pos: f64,
+}
+
+impl Listening {
+    pub(crate) fn new(clip: Arc<AudioClip>, route: Route) -> Self {
+        Self { clip, route, pos: 0.0 }
+    }
+}
+
+/// What a block's rendering needs from the sequencer: the beats and frames it covers.
+struct Span {
+    b0: f64,
+    /// Beats per frame.
+    step: f64,
+    f0: usize,
+    f1: usize,
+}
+
+impl AudioRt {
+    /// Seconds into the file at `beat`, for a block starting at `at`.
+    fn file_pos(&self, tempo: &TempoMap, at: f64, beat: f64) -> f64 {
+        match &self.warp {
+            Some(w) => w.seconds_at(w.beat_at(self.offset) + (beat - at)),
+            None => self.offset + (tempo.seconds_at(beat) - tempo.seconds_at(at)) * self.speed,
+        }
+    }
+
+    /// Sample of channel `c` at `pos`, in file frames along the clip.
+    fn read(&self, c: usize, pos: f64) -> f32 {
+        let frames = self.clip.frames() as f64;
+        let pos = if self.looped && frames > 1.0 { pos.rem_euclid(frames) } else { pos };
+        if pos < 0.0 || pos >= frames {
+            return 0.0;
+        }
+        self.clip.at(c, if self.reverse { frames - 1.0 - pos } else { pos })
+    }
+
+    /// Grain length in seconds and voices of a warp mode that keeps pitch. Overlapping grains
+    /// read near the place the tempo asks for, each at the clip's own pitch; where the tempo is
+    /// the file's own they all read the same samples, so nothing changes.
+    fn grains(&self) -> Option<(f64, usize)> {
+        match self.warp.as_ref()?.mode {
+            WarpMode::Beats => Some((0.03, 2)),
+            WarpMode::Tones => Some((0.07, 2)),
+            WarpMode::Complex => Some((0.1, 4)),
+            WarpMode::Repitch => None,
+        }
+    }
+
+    /// Mixes its part of a block into `buf`. Allocates nothing.
+    fn render(&self, buf: &mut [Vec<f32>], tempo: &TempoMap, sr: f64, it: &Item, span: &Span) {
+        let n = span.f1.saturating_sub(span.f0);
+        if n == 0 {
+            return;
+        }
+        let beat0 = span.b0 + span.f0 as f64 * span.step;
+        let beat1 = span.b0 + span.f1 as f64 * span.step;
+        let csr = self.clip.sample_rate;
+        let p0 = self.file_pos(tempo, it.at, beat0) * csr;
+        let rate = (self.file_pos(tempo, it.at, beat1) * csr - p0) / n as f64;
+        let grains = self.grains().map(|(secs, voices)| (secs * sr, voices));
+        let pitch = self.speed * csr / sr;
+        let time0 = tempo.seconds_at(beat0) * sr;
+        let (start, end) = (it.at + it.skip, it.at + it.len);
+        let declick = DECLICK * tempo.bpm_at(beat0) / 60.0;
+        for k in 0..n {
+            let beat = beat0 + k as f64 * span.step;
+            let pos = p0 + k as f64 * rate;
+            let g = self.gain * self.fades(beat - start, end - beat, declick);
+            let mut heads = [(pos, 1.0f32); 4];
+            let voices = match grains {
+                Some((len, voices)) => {
+                    let time = time0 + k as f64;
+                    for (v, head) in heads.iter_mut().enumerate().take(voices) {
+                        let phase = (time / len + v as f64 / voices as f64).fract();
+                        let w = (phase * std::f64::consts::PI).sin();
+                        *head = (pos + phase * len * (pitch - rate), (w * w * 2.0 / voices as f64) as f32);
+                    }
+                    voices
+                }
+                None => 1,
+            };
+            for (c, ch) in buf.iter_mut().enumerate() {
+                let s: f32 = heads.iter().take(voices).map(|(head, w)| self.read(c, *head) * w).sum();
+                if let Some(d) = ch.get_mut(span.f0 + k) {
+                    *d += s * g;
+                }
+            }
+        }
+    }
+
+    /// The fades' gain `head` beats after the start and `tail` before the end.
+    fn fades(&self, head: f64, tail: f64, declick: f64) -> f32 {
+        let one = |fade: Fade, x: f64| {
+            if fade.len > declick && x < fade.len {
+                fade.gain((x / fade.len) as f32)
+            } else if x < declick {
+                (x / declick.max(1e-9)) as f32
+            } else {
+                1.0
+            }
+        };
+        one(self.fade_in, head) * one(self.fade_out, tail)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -268,6 +405,10 @@ pub(crate) enum Msg {
     Seek(f64),
     /// Seek to `.0` when the playhead reaches `.1`; `None` cancels.
     Jump(Option<(f64, f64)>),
+    /// Plays this stretch over and over; `None`: no loop.
+    Loop(Option<(f64, f64)>),
+    /// Plays a clip on its own; `None` stops it.
+    Listen(Option<Box<Listening>>),
     Audition(Option<usize>),
     Midi {
         inst: usize,
@@ -280,6 +421,7 @@ pub(crate) enum Msg {
 pub(crate) enum Garbage {
     Instance(#[allow(dead_code)] Box<Instance>),
     Song(#[allow(dead_code)] Box<SongRt>),
+    Listening(#[allow(dead_code)] Box<Listening>),
     Routing(#[allow(dead_code)] Box<Routing>),
     Controls(#[allow(dead_code)] Vec<ControlRt>),
 }
@@ -304,6 +446,8 @@ pub(crate) struct Process {
     playing: bool,
     beat: f64,
     jump: Option<(f64, f64)>,
+    looping: Option<(f64, f64)>,
+    listening: Option<Box<Listening>>,
     mix: Vec<Vec<f32>>,
     input: Vec<Vec<f32>>,
     input_rx: Option<rtrb::Consumer<f32>>,
@@ -325,6 +469,8 @@ impl Process {
             playing: false,
             beat: 0.0,
             jump: None,
+            looping: None,
+            listening: None,
             mix: Vec::new(),
             input: Vec::new(),
             input_rx: None,
@@ -421,6 +567,12 @@ impl Process {
                     self.seek(beat);
                 }
                 Msg::Jump(j) => self.jump = j,
+                Msg::Loop(l) => self.looping = l.filter(|l| l.1 > l.0),
+                Msg::Listen(l) => {
+                    if let Some(old) = std::mem::replace(&mut self.listening, l) {
+                        self.trash(Garbage::Listening(old));
+                    }
+                }
                 Msg::Audition(i) => self.audition = i,
                 Msg::Midi { inst, msg } => {
                     if let Some(x) = self.inst(inst) {
@@ -476,7 +628,7 @@ impl Process {
         self.beat = beat.max(0.0);
         let Some(song) = self.song.take() else { return };
         let now = self.beat;
-        for it in song.items.iter().take_while(|it| it.at <= now) {
+        for it in song.items.iter().take_while(|it| it.at + it.skip <= now) {
             if let ItemKind::Preset { bus, channel, inst, route } = it.kind {
                 self.set_slot(bus, channel, inst, route);
             }
@@ -496,8 +648,9 @@ impl Process {
     fn stop_players(&mut self) {
         let Some(song) = &self.song else { return };
         for it in &song.items {
-            let i = match it.kind {
-                ItemKind::Midi { inst, .. } | ItemKind::Audio { inst, .. } => inst,
+            let i = match &it.kind {
+                ItemKind::Midi { inst, .. } => *inst,
+                ItemKind::Audio(a) => a.inst,
                 ItemKind::Preset { .. } => continue,
             };
             if let Some(x) = self.instances.get_mut(i).and_then(|o| o.as_deref_mut()) {
@@ -574,7 +727,8 @@ impl Process {
         let Some(song) = self.song.take() else { return };
         let span = (b1 - b0).max(1.0e-12);
         let to_frame = |beat: f64| (((beat - b0) / span) * frames as f64).clamp(0.0, frames as f64) as usize;
-        for it in song.items.iter().take_while(|it| it.at < b1) {
+        for it in song.items.iter().take_while(|it| it.at + it.skip < b1) {
+            let start = it.at + it.skip;
             let end = it.at + it.len;
             match &it.kind {
                 ItemKind::Preset { bus, channel, inst, route } => {
@@ -582,42 +736,28 @@ impl Process {
                         self.set_slot(*bus, *channel, *inst, *route);
                     }
                 }
-                ItemKind::Audio { clip, inst, gain, looped } => {
+                ItemKind::Audio(a) => {
                     if end <= b0 {
                         continue;
                     }
-                    let (f0, f1) = (to_frame(it.at.max(b0)), to_frame(end.min(b1)));
-                    let secs = song.tempo.seconds_at(it.at.max(b0)) - song.tempo.seconds_at(it.at);
-                    let step = clip.sample_rate / self.sr;
-                    let frames_total = clip.frames() as f64;
-                    let Some(x) = self.instances.get_mut(*inst).and_then(|o| o.as_deref_mut()) else { continue };
+                    let (f0, f1) = (to_frame(start.max(b0)), to_frame(end.min(b1)));
+                    let Some(x) = self.instances.get_mut(a.inst).and_then(|o| o.as_deref_mut()) else { continue };
                     x.idle = 0;
-                    let mut pos = secs * clip.sample_rate;
-                    for f in f0..f1 {
-                        if *looped && frames_total > 1.0 {
-                            pos %= frames_total;
-                        } else if pos >= frames_total {
-                            break;
-                        }
-                        for (c, ch) in x.buf.iter_mut().enumerate() {
-                            if let Some(s) = ch.get_mut(f) {
-                                *s += clip.at(c, pos) * gain;
-                            }
-                        }
-                        pos += step;
-                    }
+                    let step = span / frames.max(1) as f64;
+                    a.render(&mut x.buf, &song.tempo, self.sr, it, &Span { b0, step, f0, f1 });
                 }
-                ItemKind::Midi { clip, inst, transpose, loop_len } => {
+                ItemKind::Midi { clip, inst, transpose, loop_len, offset } => {
                     if end <= b0 {
                         continue;
                     }
                     let Some(x) = self.instances.get_mut(*inst).and_then(|o| o.as_deref_mut()) else { continue };
                     x.idle = 0;
-                    let (w0, w1) = (b0.max(it.at) - it.at, b1.min(end) - it.at);
+                    // In the clip's own beats.
+                    let origin = it.at - offset;
+                    let (w0, w1) = (b0.max(start) - origin, b1.min(end) - origin);
                     let period = loop_len.filter(|l| *l > 0.0).unwrap_or(f64::INFINITY);
-                    let mut cycle = (w0 / period).floor().max(0.0);
-                    while cycle * period < w1 {
-                        let base = cycle * period;
+                    let mut base = if period.is_finite() { (w0 / period).floor().max(0.0) * period } else { 0.0 };
+                    while base < w1 {
                         for (beat, msg) in &clip.events {
                             let local = base + beat;
                             if *beat >= period || local < w0 {
@@ -635,12 +775,9 @@ impl Process {
                                 }
                                 msg[1] = n;
                             }
-                            x.push(MidiEvent { offset: to_frame(it.at + local) as u32, msg });
+                            x.push(MidiEvent { offset: to_frame(origin + local) as u32, msg });
                         }
-                        if !period.is_finite() {
-                            break;
-                        }
-                        cycle += 1.0;
+                        base += period;
                     }
                     if end <= b1 {
                         let off = to_frame(end).min(frames.saturating_sub(1)) as u32;
@@ -651,12 +788,42 @@ impl Process {
                 }
             }
         }
-        let jumps = self.jump.is_some_and(|(_, at)| at <= b1 + EPS);
+        let jumps = self.jump.is_some_and(|(_, at)| at <= b1 + EPS) || self.looping.is_some_and(|l| b0 < l.1);
         if song.len > 0.0 && b0 < song.len && b1 >= song.len && !jumps {
             self.playing = false;
             self.event(Event::Ended);
         }
         self.song = Some(song);
+    }
+
+    /// Mixes the clip playing on its own into `self.mix`, until it ends.
+    fn listen(&mut self, frames: usize) {
+        let Some(l) = &mut self.listening else { return };
+        let total = l.clip.frames() as f64;
+        let step = l.clip.sample_rate / self.sr;
+        let outs = l.route.channels();
+        for k in 0..frames {
+            if l.pos >= total {
+                break;
+            }
+            let (left, right) = (l.clip.at(0, l.pos), l.clip.at(1, l.pos));
+            for (c, out) in outs.iter().enumerate() {
+                let s = match (outs.len(), c % 2) {
+                    (1, _) => (left + right) * 0.5,
+                    (_, 0) => left,
+                    _ => right,
+                };
+                if let Some(d) = self.mix.get_mut(usize::from(*out)).and_then(|ch| ch.get_mut(k)) {
+                    *d += s;
+                }
+            }
+            l.pos += step;
+        }
+        if l.pos >= total
+            && let Some(done) = self.listening.take()
+        {
+            self.trash(Garbage::Listening(done));
+        }
     }
 
     fn transport(&self) -> Transport {
@@ -760,11 +927,14 @@ impl Process {
                 x.meter.store(peak.to_bits(), Ordering::Relaxed);
             }
         }
+        self.listen(frames);
         if self.playing {
             self.beat = b1;
             if let Some((to, at)) = self.jump.filter(|j| b1 >= j.1 - EPS) {
                 self.jump = None;
                 self.seek(to + (b1 - at.max(b0)).max(0.0));
+            } else if let Some((from, to)) = self.looping.filter(|l| b0 < l.1 && b1 >= l.1 - EPS) {
+                self.seek(from + (b1 - to).max(0.0));
             }
         }
         let sh = &self.ports.shared;
@@ -773,6 +943,7 @@ impl Process {
         sh.bpm.store(t.tempo.to_bits(), Ordering::Relaxed);
         sh.sig.store(t.numerator << 8 | t.denominator, Ordering::Relaxed);
         sh.jumping.store(self.jump.is_some(), Ordering::Relaxed);
+        sh.listening.store(self.listening.is_some(), Ordering::Relaxed);
         if let Some((to, at)) = self.jump {
             sh.jump_to.store(to.to_bits(), Ordering::Relaxed);
             sh.jump_at.store(at.to_bits(), Ordering::Relaxed);
@@ -781,8 +952,10 @@ impl Process {
 
     /// Frames until a waiting jump is due, so that a block ends exactly there.
     fn frames_to_jump(&self) -> usize {
-        match self.jump {
-            Some((_, at)) if self.playing && at > self.beat => {
+        let edge = self.looping.map(|l| l.1).filter(|e| *e > self.beat);
+        let next = self.jump.map(|j| j.1).filter(|a| *a > self.beat).into_iter().chain(edge).reduce(f64::min);
+        match next {
+            Some(at) if self.playing => {
                 let per_frame = self.transport().tempo / 60.0 / self.sr;
                 ((at - self.beat) / per_frame).ceil().clamp(1.0, MAX_BLOCK as f64) as usize
             }

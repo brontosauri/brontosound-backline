@@ -9,8 +9,6 @@ parse is reported and never overwritten.
 ```text
 project.json                     {"default_setlist": "Tonight", "patches": ["Stage Piano", "Juno Pad"]}
 presets/<name>.json              Preset
-audio-players/<name>.json        AudioPlayer
-midi-players/<name>.json         MidiPlayer
 songs/<song>/song.json           the song's main scene (Timeline)
 songs/<song>/<scene>.scene.json  a scene (Timeline)
 setlists/<name>.json             {"songs": ["Opening", "Night Drive"]}
@@ -42,7 +40,7 @@ Missing fields take their defaults. Types: `crates/model/src`.
 ```
 
 `patches` in `project.json` is the show order of the Patches strip; patches it leaves out follow
-by name.
+by name. `"drums": true` makes MIDI clips show one row per drum instead of piano keys.
 
 A slot has an `id` (unique in the preset) and one of `plugin` (+ `params`, `state`), `layers`,
 `preset` (a reference to another preset) or `chain` (a *patch block*: a copy of a patch's chain,
@@ -50,13 +48,6 @@ A slot has an `id` (unique in the preset) and one of `plugin` (+ `params`, `stat
 them. `state` is an external plugin's opaque state, base64. Plugin ids: built-ins by name
 (`mono_synth`), external ones as `clap:<id>`, `vst3:<class id>`, `au:<type>:<sub>:<maker>`,
 Decent Sampler presets as `ds:<path>` relative to the project or a library folder.
-
-## Players
-
-```json
-{"volume_db": 0.0, "output": "Master", "chain": [{"id": "limiter", "plugin": "maximizer"}]}
-{"volume_db": 0.0, "chain": [], "instrument": "808 Kit", "output": "Master"}
-```
 
 ## Timeline (song and scene)
 
@@ -66,15 +57,38 @@ Decent Sampler presets as `ds:<path>` relative to the project or a library folde
   "blocks": [
     {"row": 0, "at": 0.0, "tempo": {"points": [{"at": 0.0, "bpm": 96.0, "sig": [4, 4], "curve": "linear"}]}},
     {"row": 1, "at": 0.0, "preset": {"name": "Juno Pad", "input": "All", "output": "Master"}},
-    {"row": 2, "at": 0.0, "len": 16.0, "midi": {"file": "clips/beat.mid", "player": "808", "transpose": 0, "loop": true}},
-    {"row": 3, "at": 12.0, "len": 4.0, "audio": {"file": "clips/riser.wav", "player": "Default", "gain_db": 0.0, "loop": false}},
-    {"row": 1, "at": 16.0, "scene": "CHORUS"}
+    {"row": 2, "at": 0.0, "len": 16.0, "midi": {"file": "clips/beat.mid", "patch": "808 Kit", "output": "Master", "transpose": 0, "loop": true}},
+    {"row": 3, "at": 12.0, "len": 4.0, "off": true, "audio": {"file": "clips/riser.wav", "patch": "Limiter", "output": "Master", "gain_db": 0.0, "loop": false}},
+    {"row": 1, "at": 16.0, "scene": "CHORUS"},
+    {"row": 1, "at": 32.0, "len": 8.0, "offset": 8.0, "scene": "CHORUS"}
   ]
 }
 ```
 
-`at` and `len` are beats. Preset, tempo and scene blocks compute their own length. A preset
-block can add `"channel": 1..16`. An optional `"length"` fixes a timeline's length.
+`at` and `len` are beats. Preset and tempo blocks compute their own length; a scene use has `len`
+only when trimmed. `offset` is where a block starts inside what it plays: beats of a scene or MIDI
+clip, seconds of an audio file (from its end when reversed). `"off": true` deactivates a block. A
+clip without `patch` goes straight to `output`: an audio bus, or a MIDI output bus for notes and for
+patches that end in MIDI. A preset block can add `"channel": 1..16`. A timeline can add `"length"`:
+the least it lasts. A scene can add `"loop": true`: `length` is then the loop, and a use longer than it repeats it. `song.json` carries `"source"` when the song was copied from another folder (a
+hash of that version: the same one opens the copy instead of copying again).
+
+Optional clip fields, shown with their defaults off:
+
+```json
+{"audio": {"transpose": 2, "detune": -5, "reverse": true,
+  "fade_in": {"len": 2.0, "bend": 0.5}, "fade_out": {"len": 4.0},
+  "warp": {"on": true, "mode": "complex", "bpm": 96.0, "markers": [{"at": 20.0, "beat": 32.0}]}}}
+{"midi": {"loop_len": 8.0}}
+```
+
+Fade lengths are beats; `bend` runs from −1 to 1. Warp modes: `beats`, `tones`, `complex`,
+`repitch`. A marker pins second `at` of the file to `beat` from its start. Notes stay in the
+`.mid` file.
+
+Projects from before patches on clips have `audio-players/` and `midi-players/`. They turn into
+patches as they load, and the folders go with the next save: the Default player's limiter becomes
+the `Limiter` patch; a MIDI player with only an instrument becomes that patch.
 
 ## Surface
 

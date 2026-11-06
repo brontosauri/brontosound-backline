@@ -24,7 +24,8 @@ cut the code.
 
 ## Docs
 
-- [docs/concepts.md](docs/concepts.md) — what presets, controls, surfaces, buses, players, blocks and scenes are.
+- [docs/concepts.md](docs/concepts.md) — what presets, controls, surfaces, buses, blocks and scenes are.
+- [docs/song-editor.md](docs/song-editor.md) — the Songs section: gestures, shortcuts, tempo rules, touch.
 - [docs/project-format.md](docs/project-format.md) — the project folder, file by file.
 - [docs/architecture.md](docs/architecture.md) — crates, threads, real-time rules, plugin hosting.
 - [docs/mcp.md](docs/mcp.md) — the MCP server for AI agents.
@@ -55,8 +56,9 @@ cargo run -p backline -- mcp PROJECT            # MCP over stdio, no window
 cargo test --workspace                          # tests never touch your settings
 cargo clippy --workspace --all-targets && cargo fmt --all
 cargo check -p backline-web --target wasm32-unknown-unknown
-cargo run -p backline-ui --example shot -- OUT_DIR home "instruments:Juno Pad:synth" "songs:Night Drive:VERSE:1"
+cargo run -p backline-ui --example shot -- OUT_DIR home "instruments:Juno Pad:synth" "songs:Night Drive:VERSE:1,2"
 ```
 
 The `shot` example renders pages offscreen to PNG: look at the result after UI changes.
+`SHOT_SIZE=1166x806 SHOT_TOUCH=1` renders the tablet layout.
 Linux needs `libasound2-dev` and `pkg-config`.

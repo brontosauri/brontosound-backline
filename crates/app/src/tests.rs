@@ -76,6 +76,11 @@ fn mcp_tools_work() {
         call("set_param", json!({"path": "presets/Lead.json", "device": "mono", "param": "cutoff", "value": 99999}))
             .unwrap();
     assert_eq!(v["value"], json!(18000.0));
+    let notes = call("read_file", json!({"path": "clips/chords.mid"})).unwrap();
+    assert_eq!(notes["notes"].as_array().unwrap().len(), 12);
+    let one = json!({"notes": [{"start": 0.0, "len": 1.0, "pitch": 60, "velocity": 100}]});
+    call("write_file", json!({"path": "clips/chords.mid", "content": one})).unwrap();
+    assert_eq!(backline_engine::notes::read_notes(&dir.join("clips/chords.mid")).unwrap().len(), 1);
     assert!(call("write_file", json!({"path": "presets/Bad.json", "content": "{"})).is_err());
     call(
         "write_file",
@@ -87,8 +92,14 @@ fn mcp_tools_work() {
     assert!(read.as_str().unwrap().contains("mono_synth"));
     call("ui", json!({"page": "songs", "song": "Night Drive", "scene": "VERSE"})).unwrap();
     assert_eq!(app.lock().unwrap().ui.scene.as_deref(), Some("VERSE"));
-    call("ui", json!({"song": "Night Drive", "snap": "scene", "locked": true})).unwrap();
+    call("ui", json!({"song": "Night Drive", "snap": "scene", "locked": true, "blocks": [1], "range": [4, 8]}))
+        .unwrap();
     assert_eq!(app.lock().unwrap().ui.snap, Snap::Scene);
+    assert_eq!(app.lock().unwrap().ui.range, Some((4.0, 8.0)));
+    let edit = |args| call("edit_timeline", args);
+    edit(json!({"action": "group", "from": 16, "to": 32, "name": "MID"})).unwrap();
+    assert!(app.lock().unwrap().project.songs.get("Night Drive").unwrap().scenes.contains_key("MID"));
+    edit(json!({"action": "insert_time", "beat": 0, "len": 4})).unwrap();
     // Stopped: a jump moves at once.
     assert_eq!(call("transport", json!({"action": "jump", "beat": 16})).unwrap()["waits"], json!(false));
     let d = call("describe_device", json!({"id": "kit808"})).unwrap();
@@ -101,4 +112,102 @@ fn mcp_tools_work() {
     assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
     assert!(mcp::handle(&app, &json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).is_none());
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn notes_undo_past_a_save() {
+    let (mut app, dir) = demo_app("notes");
+    let rel = "clips/chords.mid";
+    let before = app.open_notes(rel);
+    assert_eq!(before.len(), 12);
+    app.project.notes.get_mut(rel).unwrap().clear();
+    app.commit("Edit notes");
+    app.save();
+    assert!(backline_engine::notes::read_notes(&dir.join(rel)).unwrap().is_empty());
+    app.undo();
+    app.save();
+    assert_eq!(backline_engine::notes::read_notes(&dir.join(rel)).unwrap(), before);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn deleted_clips_come_back_with_undo() {
+    let (mut app, dir) = demo_app("clips");
+    let rel = "clips/riser.wav";
+    app.delete_clip(rel).unwrap();
+    assert!(!dir.join(rel).exists());
+    assert!(app.clip_songs(rel).is_empty());
+    app.undo();
+    assert!(dir.join(rel).exists());
+    assert_eq!(app.clip_songs(rel), ["Night Drive"]);
+    let new = app.rename_clip(rel, "up.wav").unwrap();
+    assert_eq!(new, "clips/up.wav");
+    assert_eq!(app.clip_songs(&new), ["Night Drive"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn songs_open_duplicate_and_delete() {
+    let (mut app, dir) = demo_app("songs");
+    assert_eq!(app.ui.open, None, "the Songs section starts empty");
+    app.open_song("Ballad");
+    assert_eq!((app.ui.open.as_deref(), app.ui.song.as_deref()), (Some("Ballad"), Some("Ballad")));
+    assert_eq!(app.duplicate_song("Ballad").as_deref(), Some("Ballad 2"));
+    assert_eq!(app.setlists_with("Ballad"), ["Tonight"]);
+    app.delete_song("Ballad");
+    assert_eq!(app.ui.open, None);
+    assert!(app.setlists_with("Ballad").is_empty());
+    let name = app.new_song();
+    assert_eq!(app.ui.open, Some(name));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn overlaps_count_as_problems() {
+    let (mut app, dir) = demo_app("overlap");
+    let flag = backline_model::Block::new(0, 60.0, 0.0, BlockKind::Tempo(backline_model::TempoBlock::default()));
+    app.project.songs.get_mut("Night Drive").unwrap().main.blocks.push(flag);
+    app.commit("Add tempo");
+    let h = app.health().clone();
+    let c = h.problems().find(|c| c.what.contains("overlap")).expect("a problem");
+    assert_eq!(c.song.as_deref(), Some("Night Drive"));
+    assert_eq!(c.what, "Night Drive: two tempo changes overlap at bar 16");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn songs_come_in_with_what_they_need() {
+    let (mut other, source) = demo_app("import-source");
+    // The other project's Lead differs from ours; its Bass doesn't exist here.
+    other.project.presets.get_mut("Lead").unwrap().volume_db = -6.0;
+    other.project.presets.insert("Bass".into(), backline_model::Preset::default());
+    let change = |name: &str| {
+        let pb = backline_model::PresetBlock { name: name.into(), ..Default::default() };
+        backline_model::Block::new(0, 0.0, 0.0, BlockKind::Preset(pb))
+    };
+    let song = other.project.songs.get_mut("Ballad").unwrap();
+    song.main.blocks.push(change("Lead"));
+    song.main.blocks.push(change("Bass"));
+    let clip = backline_model::AudioBlock { file: "clips/riser.wav".into(), ..Default::default() };
+    song.main.blocks.push(backline_model::Block::new(3, 0.0, 4.0, BlockKind::Audio(clip)));
+    let mid = backline_model::MidiBlock { file: "clips/chords.mid".into(), ..Default::default() };
+    song.main.blocks.push(backline_model::Block::new(4, 0.0, 4.0, BlockKind::Midi(mid)));
+    other.save();
+    std::fs::write(source.join("clips/chords.mid"), b"not the same").unwrap();
+
+    let (mut app, dir) = demo_app("import");
+    let done = app.import_song(&source, "Ballad").unwrap();
+    assert_eq!(done.song, "Ballad 2", "ours keeps its name");
+    assert_eq!(done.patches, ["Bass", "Lead 2"]);
+    assert_eq!(done.clips, 1, "the same file is shared");
+    assert!(dir.join("clips/chords 2.mid").exists());
+    let blocks = &app.project.songs.get("Ballad 2").unwrap().main.blocks;
+    assert!(blocks.iter().any(|b| matches!(&b.kind, BlockKind::Preset(p) if p.name == "Lead 2")));
+    assert!(blocks.iter().any(|b| matches!(&b.kind, BlockKind::Midi(m) if m.file == "clips/chords 2.mid")));
+    assert_eq!(app.ui.open.as_deref(), Some("Ballad 2"));
+    let again = app.import_song(&source, "Ballad").unwrap();
+    assert_eq!(again.song, "Ballad 2", "the same version opens the copy");
+    assert!(again.patches.is_empty());
+    std::fs::remove_dir_all(dir).unwrap();
+    std::fs::remove_dir_all(source).unwrap();
 }

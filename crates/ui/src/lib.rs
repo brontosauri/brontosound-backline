@@ -1,18 +1,24 @@
 //! The user interface. Thin: pages read `App` state and edit `app.project` + `app.commit`.
 
+mod actions;
+mod audio;
 mod blocks;
 mod browser;
 mod chain;
 mod home;
 mod icons;
 mod instruments;
+mod menus;
 mod meters;
+mod midi;
 mod setlists;
 mod settings;
 mod songs;
 mod stage;
 mod surfaces;
+mod tempo;
 mod theme;
+mod timeline;
 mod widgets;
 
 pub use theme::install;
@@ -23,20 +29,27 @@ use backline_model::{BlockKind, brand};
 use egui::{Align, Align2, Frame, Key, Layout, Margin, Rect, Sense, Ui, Vec2, pos2, vec2};
 use icons::Icon;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use web_time::Instant;
 
-/// Asks for a folder; the argument is the dialog title.
+/// Asks for a folder or file; the argument is the dialog title.
 pub type PickFolder = Box<dyn Fn(&str) -> Option<PathBuf>>;
+/// Shows a file in the system's file manager.
+pub type Reveal = Box<dyn Fn(&Path)>;
 
 /// Platform services the UI cannot provide itself (native file dialogs).
 #[derive(Default)]
 pub struct Services {
     pub pick_folder: Option<PickFolder>,
+    /// Asks for an audio or MIDI file; the argument is the dialog title.
+    pub pick_file: Option<PickFolder>,
+    pub reveal: Option<Reveal>,
     /// Where "Open demo" writes the demo project.
     pub demo_dir: Option<PathBuf>,
+    /// Lays out for touch even without a touch screen (previews).
+    pub touch: bool,
 }
 
 /// Something dragged.
@@ -52,6 +65,8 @@ pub(crate) enum Drag {
     Clip(String),
     Scene(String),
     Song(String),
+    /// A song in a folder added to Files: the folder, its name.
+    FolderSong(PathBuf, String),
     /// A control of the patch being edited, onto a surface element.
     Control(usize),
     /// A song of the setlist, to another place in it.
@@ -73,19 +88,32 @@ pub(crate) struct View {
     pub(crate) reveal_control: Option<usize>,
     /// A control being turned from the screen, and where: the knobs it turns show it.
     pub(crate) trying: Option<(usize, f32)>,
-    /// Timeline pixels per beat.
-    pub(crate) zoom: f32,
-    /// Timeline grid in beats; negative: a bar.
-    pub(crate) snap: f64,
+    /// The timeline: zoom, grid, scroll and what the pointer is doing.
+    pub(crate) tl: timeline::Tl,
+    /// The MIDI clip editor.
+    pub(crate) midi: midi::MidiView,
+    /// The audio clip editor.
+    pub(crate) audio: audio::AudioView,
+    /// The menu that is open.
+    pub(crate) menu: Option<menus::Menu>,
+    /// Tap tempo.
+    pub(crate) taps: tempo::Taps,
+    /// "Edit patch" was pressed in a clip's settings.
+    pub(crate) edit_patch: Option<String>,
+    /// What a dialog is asking.
+    pub(crate) ask: Option<actions::Ask>,
     pub(crate) search: String,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) scanning: Option<std::sync::mpsc::Receiver<Vec<backline_devices::Entry>>>,
-    pub(crate) drag: Option<songs::BlockDrag>,
     pub(crate) element: Option<usize>,
     pub(crate) peaks: HashMap<String, Vec<(f32, f32)>>,
     /// The browser shows devices (else files).
     pub(crate) devices: bool,
     pub(crate) filter: browser::Filter,
+    /// Folders open or closed by hand.
+    pub(crate) folders: HashMap<String, bool>,
+    /// Ctrl+F: the search field wants the keys.
+    pub(crate) focus_search: bool,
     /// Selected point of the tempo block being edited.
     pub(crate) point: Option<usize>,
     /// Controller whose mapping is open in Settings.
@@ -101,10 +129,21 @@ pub(crate) struct View {
     pub(crate) picked: Option<f64>,
     /// …this song and scene.
     timeline: (Option<String>, Option<String>),
-    /// Timeline scroll, in pixels.
-    pub(crate) scroll: f32,
     /// The page drawn last frame.
     page: Option<Page>,
+    /// Files as each section left it: sections behave like tabs.
+    sections: HashMap<Page, browser::Files>,
+    /// Songs or Patches, whichever was used last: where Tab goes from elsewhere.
+    last_tab: Page,
+    /// Tab switched sections last frame.
+    tabbed: bool,
+    songs_left: Option<SongsLeft>,
+    /// How the window lays out.
+    pub(crate) fit: Fit,
+    /// Files is showing as a panel over the page (narrow windows).
+    pub(crate) files_open: bool,
+    /// Files is hidden (Ctrl+Alt+B).
+    pub(crate) files_hidden: bool,
     /// What the browser is playing.
     pub(crate) preview: Option<browser::Preview>,
     /// A click on a file plays it.
@@ -127,11 +166,54 @@ pub(crate) struct View {
     /// The selected layer of a rack: (rack id, index).
     pub(crate) layer: Option<(String, usize)>,
     /// What was just done, with Undo, until it times out.
-    pub(crate) toast: Option<(String, Instant)>,
+    pub(crate) toast: Option<Toast>,
     /// The patch whose deletion is being confirmed, and what plays instead.
     pub(crate) deleting: Option<(String, Option<String>)>,
     /// The tile the strip last scrolled to: a newly selected one is scrolled into view.
     pub(crate) shown_tile: Option<String>,
+}
+
+/// The scene, selection and time selection the Songs section was left with.
+type SongsLeft = (Option<String>, Vec<usize>, Option<(f64, f64)>);
+
+/// How the window lays out.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) struct Fit {
+    /// Too narrow for the sidebar and Files side by side with the page: an icon rail, and Files
+    /// over the page.
+    pub(crate) narrow: bool,
+    /// Fingers: bigger targets, no hover.
+    pub(crate) touch: bool,
+}
+
+/// A line at the bottom of the window.
+#[derive(Clone)]
+pub(crate) struct Toast {
+    pub(crate) text: String,
+    pub(crate) at: Instant,
+    /// It offers Undo.
+    pub(crate) undo: bool,
+}
+
+/// How long a toast stays, in seconds.
+const TOAST: f32 = 8.0;
+/// Below this width the sidebar turns into a rail and Files goes over the page.
+const NARROW: f32 = 1240.0;
+
+/// Says what was just done, with Undo.
+pub(crate) fn say(v: &mut View, text: String) {
+    v.toast = Some(Toast { text, at: Instant::now(), undo: true });
+}
+
+/// Says why something didn't happen.
+pub(crate) fn note(v: &mut View, text: String) {
+    v.toast = Some(Toast { text, at: Instant::now(), undo: false });
+}
+
+impl View {
+    pub(crate) fn page(&self) -> Option<Page> {
+        self.page
+    }
 }
 
 impl Default for View {
@@ -145,15 +227,21 @@ impl Default for View {
             learn: None,
             reveal_control: None,
             trying: None,
-            zoom: 12.0,
-            snap: 1.0,
+            tl: timeline::Tl::default(),
+            midi: midi::MidiView::default(),
+            audio: audio::AudioView::default(),
+            menu: None,
+            taps: tempo::Taps::default(),
+            edit_patch: None,
+            ask: None,
             search: String::new(),
             scanning: None,
-            drag: None,
             element: None,
             peaks: HashMap::new(),
             devices: false,
             filter: browser::Filter::All,
+            folders: HashMap::new(),
+            focus_search: false,
             point: None,
             mapping: None,
             tab: settings::Tab::Audio,
@@ -163,8 +251,14 @@ impl Default for View {
             start: 0.0,
             picked: None,
             timeline: (None, None),
-            scroll: 0.0,
             page: None,
+            sections: HashMap::new(),
+            last_tab: Page::Songs,
+            tabbed: false,
+            songs_left: None,
+            fit: Fit::default(),
+            files_open: false,
+            files_hidden: false,
             preview: None,
             preview_on: true,
             file: None,
@@ -211,30 +305,43 @@ impl Shell {
             self.view.start = 0.0;
             self.view.picked = None;
         }
-        shortcuts(ui, &mut app, &self.view);
+        let ctx = ui.ctx().clone();
+        self.view.fit = Fit {
+            narrow: ctx.content_rect().width() < NARROW,
+            touch: self.services.touch || ctx.input(|i| i.has_touch_screen()),
+        };
+        widgets::set_touch(&ctx, self.view.fit.touch);
+        shortcuts(ui, &mut app, &mut self.view);
         browser::preview(ui.ctx(), &mut app, &mut self.view);
+        midi::tick(ui.ctx(), &app, &mut self.view);
         let page = app.ui.page;
         if self.view.page != Some(page) {
-            self.view.page = Some(page);
-            self.view.devices = false;
-            self.view.filter = match page {
-                Page::Setlists => browser::Filter::Songs,
-                Page::Instruments => browser::Filter::Patches,
-                _ => browser::Filter::All,
-            };
-            self.view.since = (page == Page::Stage).then(Instant::now);
+            enter(&mut app, &mut self.view, page);
         }
         if page == Page::Stage {
             stage::show(ui, &mut app, &self.view);
             return;
         }
-        top_bar(ui, &mut app, &mut self.view);
+        top_bar(ui, &mut app);
+        let v = &mut self.view;
+        let s = &self.services;
+        let (width, margin) = if v.fit.narrow {
+            (64.0, Margin { left: 8, right: 8, top: 14, bottom: 12 })
+        } else {
+            (208.0, Margin { left: 12, right: 12, top: 16, bottom: 12 })
+        };
         egui::Panel::left("sidebar")
-            .exact_size(208.0)
+            .exact_size(width)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 12, right: 12, top: 16, bottom: 12 }))
-            .show(ui, |ui| sidebar(ui, &mut app, &self.services));
+            .frame(Frame::new().fill(theme::GROUND).inner_margin(margin))
+            .show(ui, |ui| {
+                if v.fit.narrow {
+                    rail(ui, &mut app);
+                } else {
+                    sidebar(ui, &mut app, s);
+                }
+            });
         if let Some(msg) = app.message.clone() {
             egui::Panel::bottom("message")
                 .frame(Frame::new().fill(theme::PROBLEM_FILL).inner_margin(Margin::symmetric(16, 8)))
@@ -251,8 +358,6 @@ impl Shell {
                     });
                 });
         }
-        let v = &mut self.view;
-        let s = &self.services;
         egui::CentralPanel::default()
             .frame(Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 4, right: 16, top: 16, bottom: 16 }))
             .show(ui, |ui| match page {
@@ -264,7 +369,88 @@ impl Shell {
                 Page::Settings => settings::show(ui, &mut app, v, s),
                 Page::Stage => {}
             });
+        let shown = menus::show(&ctx, &mut v.menu, v.fit.touch);
+        v.tl.previewing = shown.preview;
+        if let Some(cmd) = shown.picked {
+            actions::run(&ctx, &mut app, v, s, cmd);
+        }
+        if let Some(name) = v.edit_patch.take() {
+            actions::run(&ctx, &mut app, v, s, actions::Cmd::EditPatch(name));
+        }
+        actions::dialogs(&ctx, &mut app, v);
+        toast(&ctx, &mut app, v);
     }
+}
+
+/// A section opens as it was left; Files too. Only the first visit starts fresh.
+fn enter(app: &mut App, v: &mut View, page: Page) {
+    if let Some(old) = v.page {
+        let files = browser::Files::take(v);
+        v.sections.insert(old, files);
+        if old == Page::Songs {
+            v.songs_left = Some((app.ui.scene.clone(), app.ui.blocks.clone(), app.ui.range));
+        }
+    }
+    v.page = Some(page);
+    let files = v.sections.remove(&page).unwrap_or_else(|| browser::Files::first(page));
+    files.put(v);
+    v.since = (page == Page::Stage).then(Instant::now);
+    if matches!(page, Page::Songs | Page::Instruments) {
+        v.last_tab = page;
+    }
+    // Stage mode moves the transport along the setlist: coming back, the open song is cued again.
+    if page == Page::Songs
+        && let Some(open) = app.ui.open.clone().filter(|o| app.ui.song.as_ref() != Some(o))
+    {
+        let (scene, blocks, range) = v.songs_left.take().unwrap_or_default();
+        app.cue(Some(&open), scene.as_deref());
+        app.ui.blocks = blocks;
+        app.ui.range = range;
+    }
+}
+
+/// The line at the bottom of the window.
+fn toast(ctx: &egui::Context, app: &mut App, v: &mut View) {
+    let Some(t) = v.toast.clone() else { return };
+    if t.at.elapsed().as_secs_f32() > TOAST {
+        v.toast = None;
+        return;
+    }
+    let mut undo = false;
+    egui::Area::new(egui::Id::unique("toast"))
+        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
+        .order(egui::Order::Foreground)
+        .show(ctx, |ui| {
+            egui::Frame::popup(ui.style()).inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(
+                ui,
+                |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 14.0;
+                        ui.label(theme::t(&t.text, 13.5, 400.0));
+                        if !t.undo {
+                            ui.add_space(6.0);
+                            return;
+                        }
+                        let g = theme::galley(ui.painter(), "Undo", 13.5, 650.0, 100.0);
+                        let key = widgets::cmd("Z");
+                        let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 64.0, 30.0), Sense::click());
+                        let p = ui.painter();
+                        if resp.hovered() {
+                            p.rect_filled(rect, 7.0, theme::MENU_HOVER);
+                        }
+                        p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::ACCENT_TEXT);
+                        widgets::kbd(p, pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, &key);
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Undo"));
+                        undo = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+                    });
+                },
+            );
+        });
+    if undo {
+        app.undo();
+        v.toast = None;
+    }
+    ctx.request_repaint_after(Duration::from_millis(250));
 }
 
 /// Folds engine events into the view (activity lights, surface values, MIDI learn).
@@ -283,21 +469,59 @@ fn absorb(app: &mut App, v: &mut View, events: &[Event]) {
     }
 }
 
-fn shortcuts(ui: &mut Ui, app: &mut App, v: &View) {
+/// Keys every section shares. Single keys never fire while typing in a field; Tab there moves to
+/// the next field, as usual.
+fn shortcuts(ui: &mut Ui, app: &mut App, v: &mut View) {
+    // egui moved its focus on the Tab that switched sections: nothing keeps it.
+    if std::mem::take(&mut v.tabbed)
+        && let Some(f) = ui.memory(|m| m.focused())
+    {
+        ui.memory_mut(|m| m.surrender_focus(f));
+    }
     let typing = ui.ctx().egui_wants_keyboard_input();
-    let (undo, redo, space, left, right, esc) = ui.input(|i| {
+    let (undo, redo, space, shift_space, left, right, esc, home) = ui.input(|i| {
         let cmd = i.modifiers.command;
         (
             cmd && !i.modifiers.shift && i.key_pressed(Key::Z),
             cmd && (i.key_pressed(Key::Y) || (i.modifiers.shift && i.key_pressed(Key::Z))),
-            i.key_pressed(Key::Space),
+            !i.modifiers.shift && i.key_pressed(Key::Space),
+            i.modifiers.shift && i.key_pressed(Key::Space),
             i.key_pressed(Key::ArrowLeft) || i.key_pressed(Key::PageUp),
             i.key_pressed(Key::ArrowRight) || i.key_pressed(Key::PageDown),
             i.key_pressed(Key::Escape),
+            i.key_pressed(Key::Home),
         )
     });
     if typing {
         return;
+    }
+    if v.ask.is_none() && v.deleting.is_none() {
+        let page = app.ui.page;
+        let tab = page != Page::Stage && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Tab));
+        if tab {
+            let to = match page {
+                Page::Songs => Page::Instruments,
+                Page::Instruments => Page::Songs,
+                _ => v.last_tab,
+            };
+            app.set_page(to);
+            v.tabbed = true;
+        }
+    }
+    let (files, search) = ui.input(|i| {
+        let m = i.modifiers;
+        (m.command && m.alt && i.key_pressed(Key::B), m.command && !m.alt && i.key_pressed(Key::F))
+    });
+    if files {
+        if v.fit.narrow {
+            v.files_open = !v.files_open;
+        } else {
+            v.files_hidden = !v.files_hidden;
+        }
+    }
+    if search {
+        (v.files_hidden, v.files_open) = (false, true);
+        v.focus_search = true;
     }
     if undo {
         app.undo();
@@ -305,8 +529,15 @@ fn shortcuts(ui: &mut Ui, app: &mut App, v: &View) {
     if redo {
         app.redo();
     }
-    if space {
+    if space && (app.ui.page != Page::Songs || app.ui.open.is_some()) {
         toggle_play(app, v);
+    }
+    if shift_space && app.ui.page != Page::Stage {
+        app.engine.play();
+    }
+    if home && app.ui.page != Page::Stage {
+        app.engine.seek(0.0);
+        v.start = 0.0;
     }
     if app.ui.page == Page::Stage {
         if left {
@@ -333,7 +564,7 @@ pub(crate) fn toggle_play(app: &mut App, v: &View) {
     }
     if app.ui.page != Page::Stage {
         let from = match v.play_from {
-            songs::PlayFrom::Playhead => songs::snap_down(v.snap, &songs::tempo_map(app), app.engine.shared().beat()),
+            songs::PlayFrom::Playhead => timeline::floor(&v.tl, &songs::tempo_map(app), app.engine.shared().beat()),
             songs::PlayFrom::Selection => v.picked.unwrap_or(0.0),
             songs::PlayFrom::LastStart => v.start,
         };
@@ -367,7 +598,7 @@ pub(crate) fn list_names(names: &[String]) -> String {
     }
 }
 
-fn top_bar(ui: &mut Ui, app: &mut App, v: &mut View) {
+fn top_bar(ui: &mut Ui, app: &mut App) {
     egui::Panel::top("top").exact_size(56.0).resizable(false).frame(Frame::new().fill(theme::GROUND)).show(ui, |ui| {
         let full = ui.max_rect();
         let p = ui.painter();
@@ -382,27 +613,20 @@ fn top_bar(ui: &mut Ui, app: &mut App, v: &mut View) {
             700.0,
             theme::TEXT,
         );
-        let rest = Rect::from_min_max(pos2(full.left() + 208.0, full.top()), pos2(full.right() - 16.0, full.bottom()));
+        let rest = Rect::from_min_max(pos2(full.left() + 160.0, full.top()), pos2(full.right() - 16.0, full.bottom()));
         widgets::region(ui, rest, |ui| {
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                transport(ui, app, v);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    if widgets::primary(ui, None, "Go live")
-                        .on_hover_text("Stage mode: big, simple, hands-off")
-                        .clicked()
-                    {
-                        app.set_page(Page::Stage);
-                    }
-                    let problems = app.health().problems().count();
-                    if status_link(ui, problems).clicked() {
-                        app.set_page(Page::Home);
-                    }
-                    if app.is_dirty() {
-                        widgets::label(ui, "Saving…");
-                    }
-                });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                if widgets::primary(ui, None, "Go live").on_hover_text("Stage mode: big, simple, hands-off").clicked() {
+                    app.set_page(Page::Stage);
+                }
+                let problems = app.health().problems().count();
+                if status_link(ui, problems).clicked() {
+                    app.set_page(Page::Home);
+                }
+                if app.is_dirty() {
+                    widgets::label(ui, "Saving…");
+                }
             });
         });
     });
@@ -420,70 +644,6 @@ fn status_link(ui: &mut Ui, problems: usize) -> egui::Response {
     p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 4.0, theme::status(problems == 0));
     p.galley(pos2(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the soundcheck")
-}
-
-/// Back to start, play, stop, and where the song is.
-fn transport(ui: &mut Ui, app: &mut App, v: &mut View) {
-    let play = playing(app);
-    if widgets::icon_button_sized(ui, Icon::Start, "Back to the start", 36.0, theme::TEXT2).clicked() {
-        app.engine.seek(0.0);
-        v.start = 0.0;
-    }
-    let (icon, tip) = if play { (Icon::Pause, "Pause (Space)") } else { (Icon::Play, "Play (Space)") };
-    if widgets::icon_button_sized(ui, icon, tip, 36.0, theme::TEXT).clicked() {
-        toggle_play(app, v);
-    }
-    if widgets::icon_button_sized(ui, Icon::Stop, "Stop", 36.0, theme::TEXT2).clicked() {
-        app.engine.stop();
-        app.engine.seek(0.0);
-    }
-    ui.add_space(14.0);
-    let sh = app.engine.shared();
-    let (bar, beat) = songs::tempo_map(app).bar_beat(sh.beat());
-    let sig = sh.sig();
-    let song = app.ui.song.clone().unwrap_or_default();
-    let parts: [(&str, String, &str); 4] = [
-        ("Bar", format!("{bar}.{}", beat.floor() as i64), ""),
-        ("", format!("{:.0}", sh.bpm()), "bpm"),
-        ("", format!("{}/{}", sig[0], sig[1]), ""),
-        ("", String::new(), ""),
-    ];
-    let p = ui.painter().clone();
-    let mut widths = Vec::new();
-    for (i, (pre, value, post)) in parts.iter().enumerate() {
-        let w = if i == 3 {
-            theme::galley(&p, &song, 13.0, 400.0, 220.0).size().x
-        } else {
-            let pre = if pre.is_empty() { 0.0 } else { theme::galley(&p, pre, 12.0, 400.0, 99.0).size().x + 6.0 };
-            let post = if post.is_empty() { 0.0 } else { theme::galley(&p, post, 12.0, 400.0, 99.0).size().x + 5.0 };
-            let min = if i == 0 { 34.0 } else { 0.0 };
-            pre + theme::galley(&p, value, 17.0, 600.0, 99.0).size().x.max(min) + post
-        };
-        widths.push(w + 28.0);
-    }
-    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), 38.0), Sense::hover());
-    p.rect_filled(rect, 9.0, theme::FIELD);
-    let mut x = rect.left();
-    let y = rect.center().y;
-    for (i, ((pre, value, post), w)) in parts.iter().zip(&widths).enumerate() {
-        if i > 0 {
-            p.line_segment([pos2(x, y - 10.0), pos2(x, y + 10.0)], egui::Stroke::new(1.0, theme::EDGE));
-        }
-        let mut cx = x + 14.0;
-        if i == 3 {
-            theme::text_max(&p, pos2(cx, y), Align2::LEFT_CENTER, &song, 13.0, 400.0, theme::TEXT2, 220.0);
-        } else {
-            if !pre.is_empty() {
-                cx = theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, pre, 12.0, 400.0, theme::TEXT3).right()
-                    + 6.0;
-            }
-            cx = theme::text(&p, pos2(cx, y), Align2::LEFT_CENTER, value, 17.0, 600.0, theme::TEXT).right() + 5.0;
-            if !post.is_empty() {
-                theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, post, 12.0, 400.0, theme::TEXT3);
-            }
-        }
-        x += w;
-    }
 }
 
 fn sidebar(ui: &mut Ui, app: &mut App, services: &Services) {
@@ -516,6 +676,43 @@ fn sidebar(ui: &mut Ui, app: &mut App, services: &Services) {
         ui.add_space(8.0);
         nav(ui, app, Page::Settings, Icon::Settings, None, 0);
     });
+}
+
+/// The sections as icons: what the sidebar becomes in a narrow window.
+fn rail(ui: &mut Ui, app: &mut App) {
+    ui.spacing_mut().item_spacing.y = 6.0;
+    let problems = app.health().problems().count();
+    let mut item = |ui: &mut Ui, page: Page, icon: Icon| {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(48.0), Sense::click());
+        let on = app.ui.page == page;
+        let p = ui.painter();
+        if on || resp.hovered() {
+            p.rect_filled(rect, 12.0, if on { theme::HOVER } else { theme::NAV_HOVER });
+        }
+        let r = Rect::from_center_size(rect.center(), Vec2::splat(22.0));
+        icons::paint(p, r, icon, if on { theme::ACCENT } else { theme::TEXT2 });
+        if page == Page::Home && problems > 0 {
+            p.circle_filled(rect.right_top() + vec2(-11.0, 11.0), 4.0, theme::PROBLEM);
+        }
+        if page == Page::Songs && !on && playing(app) {
+            let r = Rect::from_center_size(rect.right_bottom() + vec2(-11.0, -11.0), Vec2::splat(11.0));
+            icons::paint(p, r, Icon::Play, theme::ACCENT);
+        }
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Link, true, on, page.label()));
+        if resp.clicked() {
+            app.set_page(page);
+        }
+    };
+    for (page, icon) in [
+        (Page::Home, Icon::Soundcheck),
+        (Page::Instruments, Icon::Keyboard),
+        (Page::Songs, Icon::Song),
+        (Page::Setlists, Icon::List),
+        (Page::Surfaces, Icon::Surface),
+    ] {
+        item(ui, page, icon);
+    }
+    ui.with_layout(Layout::bottom_up(Align::Min), |ui| item(ui, Page::Settings, Icon::Settings));
 }
 
 fn project_menu(ui: &mut Ui, app: &mut App, services: &Services) {
@@ -569,8 +766,12 @@ fn nav(ui: &mut Ui, app: &mut App, page: Page, icon: Icon, count: Option<usize>,
     icons::paint(p, icon_rect, icon, if on { theme::ACCENT } else { fg });
     let weight = if on { 600.0 } else { 550.0 };
     theme::text(p, pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, page.label(), 14.0, weight, fg);
+    // A song keeps playing while you're elsewhere: Songs says so instead of its count.
     if problems > 0 {
         widgets::badge(p, pos2(rect.right() - 22.0, rect.center().y), problems);
+    } else if page == Page::Songs && !on && playing(app) {
+        let r = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(12.0));
+        icons::paint(p, r, Icon::Play, theme::ACCENT);
     } else if let Some(n) = count {
         let pos = pos2(rect.right() - 12.0, rect.center().y);
         theme::text(p, pos, Align2::RIGHT_CENTER, &n.to_string(), 12.0, 400.0, theme::TEXT3);
@@ -609,19 +810,25 @@ mod tests {
     fn text_has_glyphs() {
         let sources = [
             include_str!("lib.rs"),
+            include_str!("actions.rs"),
+            include_str!("audio.rs"),
             include_str!("blocks.rs"),
             include_str!("browser.rs"),
             include_str!("chain.rs"),
             include_str!("home.rs"),
             include_str!("icons.rs"),
             include_str!("instruments.rs"),
+            include_str!("menus.rs"),
             include_str!("meters.rs"),
+            include_str!("midi.rs"),
             include_str!("setlists.rs"),
             include_str!("settings.rs"),
             include_str!("songs.rs"),
             include_str!("stage.rs"),
             include_str!("surfaces.rs"),
+            include_str!("tempo.rs"),
             include_str!("theme.rs"),
+            include_str!("timeline.rs"),
             include_str!("widgets.rs"),
         ];
         let mut chars: Vec<char> = sources.iter().flat_map(|s| s.chars()).filter(|c| !c.is_ascii()).collect();

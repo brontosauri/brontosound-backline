@@ -1,4 +1,4 @@
-//! Instrument presets and clip players: chains of devices.
+//! Presets (patches): chains of devices.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -17,6 +17,9 @@ pub struct Preset {
     pub controls: Vec<Control>,
     /// Virtual surface the controls are bound to.
     pub surface: String,
+    /// Its notes are drums: MIDI clips show one named row per drum, not piano keys.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub drums: bool,
 }
 
 impl Default for Preset {
@@ -27,6 +30,7 @@ impl Default for Preset {
             chain: Vec::new(),
             controls: Vec::new(),
             surface: crate::GENERIC_SURFACE.into(),
+            drums: false,
         }
     }
 }
@@ -147,41 +151,6 @@ impl Curve {
             Curve::Logarithmic => "Logarithmic",
             Curve::S => "S-curve",
         }
-    }
-}
-
-/// Plays audio clips through an audio effect chain into an output bus.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AudioPlayer {
-    pub volume_db: f32,
-    pub output: String,
-    pub chain: Vec<Slot>,
-}
-
-impl Default for AudioPlayer {
-    fn default() -> Self {
-        Self { volume_db: 0.0, output: crate::MASTER.into(), chain: Vec::new() }
-    }
-}
-
-/// Plays MIDI clips through MIDI effects into an instrument preset (audio out) or, without
-/// one, into a MIDI output bus.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct MidiPlayer {
-    pub volume_db: f32,
-    /// MIDI effects only.
-    pub chain: Vec<Slot>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub instrument: Option<String>,
-    /// Audio bus with an instrument, MIDI output bus without.
-    pub output: String,
-}
-
-impl Default for MidiPlayer {
-    fn default() -> Self {
-        Self { volume_db: 0.0, chain: Vec::new(), instrument: None, output: crate::MASTER.into() }
     }
 }
 

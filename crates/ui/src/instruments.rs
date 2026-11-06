@@ -7,7 +7,7 @@ use crate::chain::{self, Ctl, Ctx, Op, Out};
 use crate::icons::{self, Icon};
 use crate::surfaces::{self, Draw};
 use crate::widgets::{self, Look};
-use crate::{Drag, Services, View, meters, theme};
+use crate::{Drag, Services, View, meters, say, theme};
 use backline_app::App;
 use backline_devices::ParamInfo;
 use backline_engine::preset_key;
@@ -16,15 +16,12 @@ use egui::{
     Align, Align2, Color32, Key, Layout, Margin, Rect, Sense, Stroke, StrokeKind, TextEdit, Ui, Vec2, pos2, vec2,
 };
 use std::path::Path;
-use web_time::Instant;
 
 /// The patch editor never gets narrower than this; below it the page scrolls sideways.
 const MIN_WIDTH: f32 = 820.0;
 /// Below this, Controls and Surface stack.
 const TWO_COLUMNS: f32 = 1000.0;
 const TILE: Vec2 = vec2(156.0, 70.0);
-/// How long a toast stays.
-const TOAST: f32 = 6.0;
 
 /// The patch open in the editor.
 fn editing(app: &App) -> Option<String> {
@@ -84,7 +81,6 @@ pub fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
     {
         v.pick = None;
     }
-    toast(ui, app, v);
     delete_dialog(ui.ctx(), app, v);
 }
 
@@ -215,11 +211,6 @@ fn travel(p: &Preset, c: &Control) -> f32 {
     (lo + hi) / 2.0
 }
 
-/// Says what was just done, with Undo.
-fn say(v: &mut View, text: String) {
-    v.toast = Some((text, Instant::now()));
-}
-
 fn remove_slot(app: &mut App, v: &mut View, name: &str, id: &str) {
     let Some(p) = app.project.presets.get_mut(name) else { return };
     let Some(what) = p.slot(id).map(|s| chain::label(s).0) else { return };
@@ -254,45 +245,6 @@ fn remove_layer(app: &mut App, v: &mut View, name: &str, rack: &str, k: usize) {
     v.layer = None;
     app.commit("Remove layer");
     say(v, format!("Removed the {} layer", gone.name));
-}
-
-fn toast(ui: &mut Ui, app: &mut App, v: &mut View) {
-    let Some((text, at)) = v.toast.clone() else { return };
-    if at.elapsed().as_secs_f32() > TOAST {
-        v.toast = None;
-        return;
-    }
-    let mut undo = false;
-    egui::Area::new(egui::Id::unique("toast"))
-        .anchor(Align2::CENTER_BOTTOM, vec2(0.0, -24.0))
-        .order(egui::Order::Foreground)
-        .show(ui.ctx(), |ui| {
-            egui::Frame::popup(ui.style()).inner_margin(Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(
-                ui,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 14.0;
-                        ui.label(theme::t(&text, 13.5, 400.0));
-                        let g = theme::galley(ui.painter(), "Undo", 13.5, 650.0, 100.0);
-                        let key = widgets::cmd("Z");
-                        let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 64.0, 30.0), Sense::click());
-                        let p = ui.painter();
-                        if resp.hovered() {
-                            p.rect_filled(rect, 7.0, theme::MENU_HOVER);
-                        }
-                        p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::ACCENT_TEXT);
-                        widgets::kbd(p, pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, &key);
-                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Undo"));
-                        undo = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
-                    });
-                },
-            );
-        });
-    if undo {
-        app.undo();
-        v.toast = None;
-    }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
 }
 
 /// What keeps a patch from loading, in a few words.
@@ -333,15 +285,20 @@ fn songs_using(app: &App, name: &str) -> Vec<String> {
         .songs
         .iter()
         .filter(|(_, s)| {
-            std::iter::once(&s.main)
-                .chain(s.scenes.values())
-                .any(|t| t.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Preset(p) if p.name == name)))
+            std::iter::once(&s.main).chain(s.scenes.values()).any(|t| {
+                t.blocks.iter().any(|b| match &b.kind {
+                    BlockKind::Preset(p) => p.name == name,
+                    BlockKind::Audio(x) => x.patch.as_deref() == Some(name),
+                    BlockKind::Midi(x) => x.patch.as_deref() == Some(name),
+                    _ => false,
+                })
+            })
         })
         .map(|(n, _)| n.clone())
         .collect()
 }
 
-/// Songs, players and patches that play this patch, in words.
+/// Songs and patches that play this patch, in words.
 fn used_in(app: &App, name: &str) -> String {
     let songs = songs_using(app, name);
     let mut parents = Vec::new();
@@ -352,19 +309,10 @@ fn used_in(app: &App, name: &str) -> String {
             }
         });
     }
-    let players: Vec<String> = app
-        .project
-        .midi_players
-        .iter()
-        .filter(|(_, m)| m.instrument.as_deref() == Some(name))
-        .map(|(n, _)| n.clone())
-        .collect();
     if !songs.is_empty() {
         format!("Used in {}", crate::list_names(&songs))
     } else if !parents.is_empty() {
         format!("Part of {}", crate::list_names(&parents))
-    } else if !players.is_empty() {
-        format!("Plays the {} player", crate::list_names(&players))
     } else {
         "Not in a song yet".into()
     }
@@ -494,7 +442,7 @@ fn strip(ui: &mut Ui, app: &mut App, v: &mut View) {
             v.devices = false;
             v.filter = browser::Filter::Patches;
             v.file = Some(browser::patch_path(app, &n));
-            browser::reveal(ui.ctx());
+            browser::reveal(ui.ctx(), v, "patches");
         }
         Some(Act::Save(n)) => {
             if let Some(p) = app.project.presets.get(&n).cloned() {
@@ -838,7 +786,7 @@ fn delete_dialog(ctx: &egui::Context, app: &mut App, v: &mut View) {
     }
 }
 
-/// Deletes a patch; songs, players and patches that played it play `instead` (or nothing).
+/// Deletes a patch; songs that played it play `instead` (or nothing).
 fn delete_patch(app: &mut App, name: &str, instead: Option<&str>) {
     let order = app.project.patch_order();
     let at = order.iter().position(|n| n == name).unwrap_or(0);
@@ -856,9 +804,13 @@ fn delete_patch(app: &mut App, name: &str, instead: Option<&str>) {
             }
         }
     }
-    for m in p.midi_players.values_mut() {
-        if m.instrument.as_deref() == Some(name) {
-            m.instrument = instead.map(String::from);
+    for b in p.songs.values_mut().flat_map(|s| std::iter::once(&mut s.main).chain(s.scenes.values_mut())) {
+        for k in b.blocks.iter_mut().map(|b| &mut b.kind) {
+            match k {
+                BlockKind::Audio(x) if x.patch.as_deref() == Some(name) => x.patch = instead.map(String::from),
+                BlockKind::Midi(x) if x.patch.as_deref() == Some(name) => x.patch = instead.map(String::from),
+                _ => {}
+            }
         }
     }
     p.presets.remove(name);
@@ -1204,12 +1156,27 @@ fn keyboard(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
         app.engine.midi(&key, if on { [0x90, n, 100] } else { [0x80, n, 0] });
     }
     let octave = widgets::note_name((v.octave.clamp(0, 8) * 12 + 12) as u8);
-    widgets::hint(
-        ui,
-        &format!(
-            "Play with the mouse, any MIDI keyboard, or the computer keys A to K from {octave} (Z and X shift the octave)."
-        ),
-    );
+    ui.horizontal(|ui| {
+        widgets::hint(
+            ui,
+            &format!(
+                "Play with the mouse, any MIDI keyboard, or the computer keys A to K from {octave} (Z and X shift the octave)."
+            ),
+        );
+        // Whether its MIDI clips show piano keys or a row per drum.
+        if backline_engine::preset_flow(&app.project, name).is_some_and(|f| f.0) {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let Some(p) = app.project.presets.get(name) else { return };
+                let mut drums = p.drums;
+                if widgets::segmented(ui, &mut drums, &[(false, "Piano"), (true, "Drum machine")], 190.0)
+                    && let Some(p) = app.project.presets.get_mut(name)
+                {
+                    p.drums = drums;
+                    app.commit("Edit patch");
+                }
+            });
+        }
+    });
 }
 
 /// How a control's travel bends, in words.
@@ -1881,7 +1848,7 @@ mod tests {
         drag(&mut h, lead.center(), pos2(piano.left() + 20.0, piano.center().y));
         assert_eq!(
             app.lock().unwrap().project.patch_order(),
-            ["Lead", "Stage Piano", "Juno Pad", "Piano + Lead", "808 Kit"]
+            ["Lead", "Stage Piano", "Juno Pad", "Piano + Lead", "808 Kit", "Limiter"]
         );
     }
 
@@ -1996,7 +1963,7 @@ mod tests {
         h.query_all_by_label("Playing").next().expect("a click plays it");
         assert_eq!(app.lock().unwrap().ui.preset.as_deref(), Some("Juno Pad"), "and opens nothing");
         menu_at(&mut h, row.center());
-        h.query_all_by_label("Copy to project").next().expect("its menu copies it");
+        h.query_all_by_label("Add to project").next().expect("its menu copies it");
         for other in ["Rename", "Duplicate", "Delete"] {
             assert!(h.query_all_by_label(other).next().is_none(), "no {other}");
         }

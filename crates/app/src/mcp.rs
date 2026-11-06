@@ -2,6 +2,7 @@
 //! app, so an agent sees and drives what the musician sees). Tool reference: `docs/mcp.md`.
 
 use crate::{App, Page, Snap, clip_files, is_midi};
+use backline_model::Note;
 use backline_model::{Doc, SlotKind, brand};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,8 +15,9 @@ fn instructions() -> String {
 presets/<name>.json are device chains (instruments: MIDI in, audio out; MIDI effects; audio effects; `layers` racks; \
 `preset` references; `chain` patch blocks, copies of a patch's chain) plus `controls` that map musician-facing knobs to device params, bound to a virtual surface element. \
 songs/<song>/song.json is the song's main timeline of blocks (preset, audio, midi, tempo, scene); \
-songs/<song>/<scene>.scene.json are reusable scenes. Time is in beats (quarter notes). \
-To edit: read_file, then write_file the whole document (validated and applied live). describe_device gives param ids and \
+songs/<song>/<scene>.scene.json are reusable scenes. Time is in beats (quarter notes). Clips name a patch and an output. \
+To edit: read_file, then write_file the whole document (validated and applied live); a .mid file reads and writes as {{\"notes\": [...]}}. \
+edit_timeline does what the song editor's menus do (split, cut time, scenes). describe_device gives param ids and \
 ranges; set_param tweaks one param audibly; play_notes lets the musician hear a preset. get_state shows what the musician \
 sees; ui navigates the app; health lists what is not ready for the show.",
         brand::NAME
@@ -41,10 +43,15 @@ pub fn tools() -> Vec<Value> {
             json!({}),
             &[],
         ),
-        tool("read_file", "A project document's JSON, or a clip's duration.", json!({"path": s}), &["path"]),
+        tool(
+            "read_file",
+            "A project document's JSON, a MIDI clip's notes, or an audio clip's duration.",
+            json!({"path": s}),
+            &["path"],
+        ),
         tool(
             "write_file",
-            "Create or replace a project document (path like presets/Pad.json). `content` is the JSON (object or string). Validated, applied live and saved.",
+            "Create or replace a project document (path like presets/Pad.json), or the notes of a MIDI clip (clips/x.mid, content {\"notes\": [{\"start\", \"len\", \"pitch\", \"velocity\"}]}, beats). `content` is the JSON (object or string). Validated, applied live and saved.",
             json!({"path": s, "content": {}}),
             &["path", "content"],
         ),
@@ -63,7 +70,7 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "set_param",
-            "Set one device parameter in a preset or player (path of its document, device = slot id). Applied live and saved.",
+            "Set one device parameter in a preset (path of its document, device = slot id). Applied live and saved.",
             json!({"path": s, "device": s, "param": s, "value": {"type": "number"}}),
             &["path", "device", "param", "value"],
         ),
@@ -75,8 +82,8 @@ pub fn tools() -> Vec<Value> {
         ),
         tool(
             "ui",
-            "Navigate: set any of page (home, instruments, songs, setlists, surfaces, settings, stage), preset, device, song, scene, block, setlist, surface; the stage page's snap (off, beat, bar, scene) and locked (clicks on the song map do nothing). Returns the UI state.",
-            json!({"page": s, "preset": s, "device": s, "song": s, "scene": s, "block": {"type": "integer"}, "setlist": s, "surface": s, "snap": s, "locked": {"type": "boolean"}}),
+            "Navigate: set any of page (home, instruments, songs, setlists, surfaces, settings, stage), preset, device, song (opens it), scene, blocks (selected indices), range ([from, to] beats, the time selection), looping, setlist, surface; the stage page's snap (off, beat, bar, scene) and locked (clicks on the song map do nothing). Returns the UI state.",
+            json!({"page": s, "preset": s, "device": s, "song": s, "scene": s, "blocks": {"type": "array", "items": {"type": "integer"}}, "range": {"type": "array", "items": {"type": "number"}}, "looping": {"type": "boolean"}, "setlist": s, "surface": s, "snap": s, "locked": {"type": "boolean"}}),
             &[],
         ),
         tool(
@@ -84,6 +91,20 @@ pub fn tools() -> Vec<Value> {
             "play, stop, seek (to `beat`, at once), jump (to `beat`; while playing it waits for the next `snap` line: off, beat, bar or scene, default the stage page's), cancel (a waiting jump), or cue (load `song`, optional `scene`, from the top).",
             json!({"action": {"type": "string", "enum": ["play", "stop", "seek", "jump", "cancel", "cue"]}, "beat": {"type": "number"}, "snap": s, "song": s, "scene": s}),
             &["action"],
+        ),
+        tool(
+            "edit_timeline",
+            "Edit the open song's timeline (the scene being edited): split (`blocks` at `beat`), delete_range, delete_time, duplicate_time (`from`, `to`), insert_time (`beat`, `len`), group (`blocks`, or `from`, `to`; optional `name`), ungroup, make_unique (`block`, a scene use). A tempo change may not end up overlapping another. Saved.",
+            json!({"action": {"type": "string", "enum": ["split", "delete_range", "delete_time", "duplicate_time", "insert_time", "group", "ungroup", "make_unique"]},
+                "beat": {"type": "number"}, "len": {"type": "number"}, "from": {"type": "number"}, "to": {"type": "number"},
+                "blocks": {"type": "array", "items": {"type": "integer"}}, "block": {"type": "integer"}, "name": s}),
+            &["action"],
+        ),
+        tool(
+            "import_song",
+            "Copy a song from another project folder into this one, with its clips and the patches this project lacks, and open it. Opening the same version again opens the copy.",
+            json!({"folder": s, "song": s}),
+            &["folder", "song"],
         ),
         tool(
             "health",
@@ -146,8 +167,6 @@ fn arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 fn owner_key(doc: &Doc) -> Option<String> {
     Some(match doc {
         Doc::Preset(n) => backline_engine::preset_key(n),
-        Doc::AudioPlayer(n) => backline_engine::audio_player_key(n),
-        Doc::MidiPlayer(n) => backline_engine::midi_player_key(n),
         _ => return None,
     })
 }
@@ -173,11 +192,14 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
             }
             let full = a.project.root.join(path);
             if is_midi(path) {
-                let c = a.engine.midi_clip(&full)?;
-                Ok(json!({"midi_events": c.events.len(), "beats": c.beats}))
+                let notes = a.open_notes(path);
+                Ok(json!({"notes": notes, "beats": a.midi_beats(path)}))
             } else {
                 let c = a.engine.audio_clip(&full)?;
-                Ok(json!({"seconds": c.seconds(), "channels": c.channels.len(), "sample_rate": c.sample_rate}))
+                let bpm = backline_engine::detect_bpm(&c, 120.0);
+                Ok(
+                    json!({"seconds": c.seconds(), "channels": c.channels.len(), "sample_rate": c.sample_rate, "bpm": bpm}),
+                )
             }
         }
         "write_file" => {
@@ -188,7 +210,19 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
                 None => return Err("missing `content`".into()),
             };
             let mut a = lock(app);
-            a.write_doc(path, &content)?;
+            if is_midi(path) {
+                let notes = args.get("content").and_then(|c| c.get("notes")).cloned().unwrap_or(json!([]));
+                let mut notes: Vec<Note> = serde_json::from_value(notes).map_err(|e| e.to_string())?;
+                for n in &mut notes {
+                    (n.pitch, n.velocity, n.channel) = (n.pitch.min(127), n.velocity.clamp(1, 127), n.channel.min(15));
+                    (n.start, n.len) = (n.start.max(0.0), n.len.max(1.0 / 64.0));
+                }
+                a.open_notes(path);
+                a.project.notes.insert(path.to_string(), notes);
+                a.commit("Edit notes");
+            } else {
+                a.write_doc(path, &content)?;
+            }
             a.save();
             Ok(json!({"ok": true, "problems": problems(&mut a)}))
         }
@@ -285,12 +319,22 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
                 }
             }
             if let Some(song) = text("song") {
+                a.ui.open = Some(song.clone());
                 a.cue(Some(&song), text("scene").as_deref());
             } else if let Some(scene) = text("scene") {
                 a.ui.scene = Some(scene).filter(|s| !s.is_empty() && s != "main");
             }
-            if let Some(b) = args.get("block").and_then(Value::as_u64) {
-                a.ui.block = usize::try_from(b).ok();
+            if let Some(b) = args.get("blocks").and_then(Value::as_array) {
+                a.ui.blocks = b.iter().filter_map(Value::as_u64).filter_map(|i| usize::try_from(i).ok()).collect();
+            }
+            if let Some(r) = args.get("range").and_then(Value::as_array) {
+                a.ui.range = match r.as_slice() {
+                    [x, y] => x.as_f64().zip(y.as_f64()).filter(|(x, y)| x < y),
+                    _ => None,
+                };
+            }
+            if let Some(on) = args.get("looping").and_then(Value::as_bool) {
+                a.ui.looping = on;
             }
             if let Some(snap) = args.get("snap") {
                 a.ui.snap = serde_json::from_value(snap.clone()).map_err(|e| e.to_string())?;
@@ -299,6 +343,7 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
                 a.ui.locked = locked;
             }
             a.sync();
+            a.apply_loop();
             serde_json::to_value(&a.ui).map_err(|e| e.to_string())
         }
         "transport" => {
@@ -325,6 +370,13 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
             }
             Ok(json!({"ok": true}))
         }
+        "edit_timeline" => edit_timeline(&mut lock(app), args),
+        "import_song" => {
+            let mut a = lock(app);
+            let done = a.import_song(std::path::Path::new(arg(args, "folder")?), arg(args, "song")?)?;
+            a.save();
+            Ok(json!({"song": done.song, "patches": done.patches, "clips": done.clips}))
+        }
         "health" => serde_json::to_value(lock(app).health()).map_err(|e| e.to_string()),
         "history" => {
             let mut a = lock(app);
@@ -344,6 +396,63 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
         }
         other => Err(format!("unknown tool `{other}`")),
     }
+}
+
+fn edit_timeline(a: &mut App, args: &Value) -> Result<Value, String> {
+    let name = a.ui.song.clone().ok_or("no song is open")?;
+    let scene = a.ui.scene.clone();
+    let scene = scene.as_deref();
+    let before = a.project.songs.get(&name).ok_or("no such song")?.clone();
+    let mut song = before.clone();
+    let num = |k: &str| args.get(k).and_then(Value::as_f64).ok_or_else(|| format!("missing `{k}`"));
+    let range = || {
+        Ok::<_, String>((num("from")?, num("to")?))
+            .and_then(|(x, y)| if x < y { Ok((x, y)) } else { Err("`from` must come before `to`".to_string()) })
+    };
+    let list: Vec<usize> = args
+        .get("blocks")
+        .and_then(Value::as_array)
+        .map(|b| b.iter().filter_map(Value::as_u64).filter_map(|i| usize::try_from(i).ok()).collect())
+        .unwrap_or_default();
+    let block = args.get("block").and_then(Value::as_u64).and_then(|i| usize::try_from(i).ok());
+    let scene_name = text_arg(args, "name").unwrap_or_else(|| song.next_scene_name());
+    let out = match arg(args, "action")? {
+        "split" => json!(song.split(scene, &list, num("beat")?)),
+        "delete_range" => {
+            let (x, y) = range()?;
+            song.delete_range(scene, x, y);
+            json!(true)
+        }
+        "delete_time" => {
+            let (x, y) = range()?;
+            song.delete_time(scene, x, y);
+            json!(true)
+        }
+        "duplicate_time" => {
+            let (x, y) = range()?;
+            json!(song.duplicate_time(scene, x, y))
+        }
+        "insert_time" => {
+            song.insert_time(scene, num("beat")?, num("len")?.max(0.0));
+            json!(true)
+        }
+        "group" if list.is_empty() => {
+            let (x, y) = range()?;
+            json!(song.group_range(scene, x, y, &scene_name))
+        }
+        "group" => json!(song.group(scene, &list, &scene_name)),
+        "ungroup" => json!(song.ungroup(scene, block.ok_or("missing `block`")?)),
+        "make_unique" => json!(song.make_unique(scene, block.ok_or("missing `block`")?)),
+        other => return Err(format!("unknown action `{other}`")),
+    };
+    if let Some(o) = song.overlaps_more_than(&before) {
+        return Err(format!("The tempo change would overlap {} at beat {}", o.early.tempo.label(), o.late.start));
+    }
+    a.project.songs.insert(name, song);
+    a.ui.blocks.clear();
+    a.commit("Edit timeline");
+    a.save();
+    Ok(json!({"ok": true, "result": out}))
 }
 
 fn text_arg(args: &Value, key: &str) -> Option<String> {
@@ -373,7 +482,6 @@ pub fn state(a: &mut App) -> Value {
         "beat_in_bar": beat_in_bar, "bpm": tempo.bpm_at(beat), "sig": tempo.sig_at(beat), "jump": jump, "dsp_load": sh.load()});
     let project = json!({
         "name": p.name(), "root": p.root, "presets": p.presets.keys().collect::<Vec<_>>(),
-        "audio_players": p.audio_players.keys().collect::<Vec<_>>(), "midi_players": p.midi_players.keys().collect::<Vec<_>>(),
         "songs": songs, "setlists": p.setlists, "surfaces": p.surface_names(), "default_setlist": p.meta.default_setlist,
     });
     let live: serde_json::Map<String, Value> = a.engine.live().into_iter().map(|(b, k)| (b, json!(k))).collect();

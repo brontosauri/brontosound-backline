@@ -8,8 +8,9 @@ scenes and setlists, checked before the show and hands-off on stage.
 - **Patches**: chains of instruments and effects, with layers and keyboard splits. Pick the
   few settings that matter as *controls* and put them on a virtual control surface. Decent
   Sampler libraries play natively.
-- **Songs**: a timeline of blocks (patch changes, audio clips, MIDI clips, tempo, scenes).
-  Scenes are reusable pieces of a song: edit a verse once, every verse follows.
+- **Songs**: a timeline of blocks (patch changes, audio clips, MIDI clips, tempo, scenes), edited
+  like in a DAW, by mouse or touch. Scenes are reusable pieces of a song: edit a verse once, every
+  verse follows.
 - **Stage mode**: big, readable, driven by Space, arrows, foot switches or surface buttons.
 - **AI**: an MCP server lets an assistant read and edit the project and drive the app.
 
@@ -25,6 +26,6 @@ Web: `cd apps/backline-web && trunk serve --release`.
 
 ## Docs
 
-[Concepts](docs/concepts.md) · [Project format](docs/project-format.md) ·
+[Concepts](docs/concepts.md) · [Song editor](docs/song-editor.md) · [Project format](docs/project-format.md) ·
 [Architecture](docs/architecture.md) · [MCP](docs/mcp.md) · [Decent Sampler](docs/decent-sampler.md) ·
 [Roadmap](docs/roadmap.md)

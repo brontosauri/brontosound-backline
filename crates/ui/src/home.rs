@@ -269,8 +269,11 @@ fn fixes(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
         for c in health.warnings() {
             go = go.or(problem(ui, c));
         }
-        if let Some(page) = go {
+        if let Some((page, song)) = go {
             app.set_page(page);
+            if let Some(s) = song {
+                app.open_song(&s);
+            }
         }
         if !passed.is_empty() {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
@@ -300,7 +303,7 @@ fn fixes(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
 }
 
 /// One problem with its fix; returns the page to open when its button is pressed.
-fn problem(ui: &mut Ui, c: &Check) -> Option<Page> {
+fn problem(ui: &mut Ui, c: &Check) -> Option<(Page, Option<String>)> {
     let mut go = None;
     widgets::card().inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -315,6 +318,7 @@ fn problem(ui: &mut Ui, c: &Check) -> Option<Page> {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(page) = c.page {
                     let label = match page {
+                        _ if c.song.is_some() => "Show",
                         Page::Settings => "Open settings",
                         Page::Songs => "Open songs",
                         Page::Instruments => "Open patches",
@@ -322,7 +326,7 @@ fn problem(ui: &mut Ui, c: &Check) -> Option<Page> {
                         _ => "Open",
                     };
                     if widgets::button(ui, Look::Raised, None, label, 34.0).clicked() {
-                        go = Some(page);
+                        go = Some((page, c.song.clone()));
                     }
                 }
                 ui.with_layout(Layout::top_down(Align::Min), |ui| {

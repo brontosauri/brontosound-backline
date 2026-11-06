@@ -2,7 +2,7 @@
 //! Written for musicians: what is wrong, which songs it affects, where to fix it.
 
 use crate::{App, Page};
-use backline_engine::{audio_player_key, chain_flow, midi_player_key, preset_flow, preset_key};
+use backline_engine::{chain_flow, preset_flow, preset_key};
 use backline_model::{ALL_INPUTS, BlockKind, Project, Slot, SlotKind, flatten, walk};
 use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,6 +28,8 @@ pub struct Check {
     pub fix: String,
     /// The page where it gets fixed.
     pub page: Option<Page>,
+    /// The song to open for it.
+    pub song: Option<String>,
 }
 
 impl Health {
@@ -45,15 +47,15 @@ impl Health {
     }
 
     fn ok(&mut self, what: String) {
-        self.checks.push(Check { ok: true, warn: false, what, fix: String::new(), page: None });
+        self.checks.push(Check { ok: true, warn: false, what, fix: String::new(), page: None, song: None });
     }
 
     fn fail(&mut self, what: String, fix: String, page: Option<Page>) {
-        self.checks.push(Check { ok: false, warn: false, what, fix, page });
+        self.checks.push(Check { ok: false, warn: false, what, fix, page, song: None });
     }
 
     fn warn(&mut self, what: String, fix: String, page: Option<Page>) {
-        self.checks.push(Check { ok: false, warn: true, what, fix, page });
+        self.checks.push(Check { ok: false, warn: true, what, fix, page, song: None });
     }
 }
 
@@ -75,8 +77,8 @@ fn device_name(id: &str) -> String {
 struct Uses {
     songs: Vec<String>,
     presets: BTreeSet<String>,
-    audio_players: BTreeSet<String>,
-    midi_players: BTreeSet<String>,
+    /// (is MIDI, patch, output) of the clips.
+    clips_out: BTreeSet<(bool, Option<String>, String)>,
     /// Input bus → songs playing from it.
     inputs: BTreeMap<String, BTreeSet<String>>,
     /// (output bus, preset) of preset blocks.
@@ -102,15 +104,14 @@ fn uses(app: &App) -> Uses {
                         u.outputs.insert((x.output.clone(), x.name.clone()));
                     }
                     BlockKind::Audio(x) => {
-                        u.audio_players.insert(x.player.clone());
+                        u.clips_out.insert((false, x.patch.clone(), x.output.clone()));
+                        u.presets.extend(x.patch.clone());
                         u.clips.entry(x.file.clone()).or_default().insert(name.clone());
                     }
                     BlockKind::Midi(x) => {
-                        u.midi_players.insert(x.player.clone());
+                        u.clips_out.insert((true, x.patch.clone(), x.output.clone()));
+                        u.presets.extend(x.patch.clone());
                         u.clips.entry(x.file.clone()).or_default().insert(name.clone());
-                        if let Some(i) = p.midi_players.get(&x.player).and_then(|m| m.instrument.clone()) {
-                            u.presets.insert(i);
-                        }
                     }
                     BlockKind::Tempo(_) | BlockKind::Scene(_) => {}
                 }
@@ -155,9 +156,34 @@ fn songs_that(songs: &BTreeSet<String>, singular: &str, plural: &str) -> String 
 fn who(key: &str) -> (String, Page) {
     match key.split_once('/') {
         Some(("preset", n)) => (format!("The patch {n}"), Page::Instruments),
-        Some(("audio", n)) => (format!("The audio player {n}"), Page::Songs),
-        Some(("midi", n)) => (format!("The MIDI player {n}"), Page::Songs),
+        Some(("clip", n)) => (format!("Clips to {}", n.rsplit('/').next().unwrap_or(n)), Page::Songs),
         _ => (key.to_string(), Page::Songs),
+    }
+}
+
+/// Bar `tempo` numbers `beat` with, for people.
+fn bar(tempo: &backline_model::TempoMap, beat: f64) -> i64 {
+    tempo.bar_beat(beat).0
+}
+
+/// Tempo changes that share time: they play, but not as they look.
+fn overlaps(h: &mut Health, name: &str, song: &backline_model::Song) {
+    let tempo = song.tempo_map(None).unwrap_or_default();
+    for o in song.overlaps() {
+        let (a, b) = (&o.early, &o.late);
+        let what = format!("{name}: two tempo changes overlap at bar {}", bar(&tempo, b.start));
+        let (from, to) = (bar(&tempo, a.start), bar(&tempo, a.end));
+        let held = if a.tempo.is_curve() {
+            format!("{} runs from bar {from} to {to}", a.tempo.name())
+        } else {
+            format!("{} sits at {from}", a.tempo.name())
+        };
+        let (name_b, at) = (b.tempo.name(), bar(&tempo, b.start));
+        let fix = format!("{held}; {name_b} sits at {at}. From bar {at}, {name_b} plays.");
+        h.fail(what, fix, Some(Page::Songs));
+        if let Some(c) = h.checks.last_mut() {
+            c.song = Some(name.to_string());
+        }
     }
 }
 
@@ -211,6 +237,7 @@ pub(crate) fn check(app: &mut App) -> Health {
                         Some(Page::Songs),
                     );
                 }
+                overlaps(&mut h, s, song);
             }
         }
     }
@@ -266,22 +293,27 @@ pub(crate) fn check(app: &mut App) -> Health {
             );
         }
     }
-    for name in &u.audio_players {
-        if let Some(x) = p.audio_players.get(name) {
-            outs.insert(x.output.clone());
+    for (midi, patch, output) in &u.clips_out {
+        let to_midi = patch.as_ref().map_or(*midi, |n| preset_flow(p, n).is_some_and(|f| f.1));
+        if !to_midi {
+            outs.insert(output.clone());
+        } else if !midi_ok(output) {
+            h.fail(
+                format!("A clip sends notes to {output}, which isn't connected"),
+                "Plug in the device, or set up the MIDI output in Settings.".into(),
+                settings_page,
+            );
         }
-    }
-    for name in &u.midi_players {
-        if let Some(x) = p.midi_players.get(name) {
-            if x.instrument.is_some() {
-                outs.insert(x.output.clone());
-            } else if !midi_ok(&x.output) {
-                h.fail(
-                    format!("The MIDI player {name} sends notes to {}, which isn't connected", x.output),
-                    "Plug in the device, or set up the MIDI output in Settings.".into(),
-                    settings_page,
-                );
-            }
+        if let Some(n) = patch
+            && let Some((takes_midi, _)) = preset_flow(p, n)
+            && takes_midi != *midi
+        {
+            let (kind, wants) = if *midi { ("MIDI", "audio") } else { ("audio", "notes") };
+            h.fail(
+                format!("A {kind} clip plays through {n}, which takes {wants}"),
+                "Pick another patch for the clip.".into(),
+                Some(Page::Songs),
+            );
         }
     }
     let mut good = Vec::new();
@@ -306,7 +338,7 @@ pub(crate) fn check(app: &mut App) -> Health {
         [rest @ .., last] => h.ok(format!("{} and {last} outputs exist", rest.join(", "))),
     }
 
-    // Presets and players: references, flow, plugins.
+    // Presets: references, flow, plugins.
     let mut used_plugins = BTreeSet::new();
     let mut chains: Vec<(String, &[Slot])> = Vec::new();
     for name in &u.presets {
@@ -315,26 +347,6 @@ pub(crate) fn check(app: &mut App) -> Health {
             None => h.fail(
                 format!("The patch {name} doesn't exist"),
                 "Make it, or change the patch change in the song.".into(),
-                Some(Page::Songs),
-            ),
-        }
-    }
-    for name in &u.audio_players {
-        match p.audio_players.get(name) {
-            Some(x) => chains.push((audio_player_key(name), &x.chain)),
-            None => h.fail(
-                format!("The audio player {name} doesn't exist"),
-                "Make it, or pick another player for the clip.".into(),
-                Some(Page::Songs),
-            ),
-        }
-    }
-    for name in &u.midi_players {
-        match p.midi_players.get(name) {
-            Some(x) => chains.push((midi_player_key(name), &x.chain)),
-            None => h.fail(
-                format!("The MIDI player {name} doesn't exist"),
-                "Make it, or pick another player for the clip.".into(),
                 Some(Page::Songs),
             ),
         }

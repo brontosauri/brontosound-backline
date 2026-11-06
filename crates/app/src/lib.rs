@@ -6,13 +6,17 @@
 
 pub mod demo;
 mod health;
+mod import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
 
 pub use health::{Check, Health};
+pub use import::Imported;
 
 use backline_engine::{Action, Engine, Event};
-use backline_model::{Doc, Project, Settings, TempoMap, bar_len, brand};
+use backline_model::{
+    Block, BlockKind, Doc, Note, Project, Settings, Song, TempoBlock, TempoMap, Timeline, bar_len, brand, unique_name,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -30,10 +34,16 @@ pub struct UiState {
     pub device: Option<String>,
     /// Song the transport plays.
     pub song: Option<String>,
+    /// Song open in the Songs section; `None` until one is picked.
+    pub open: Option<String>,
     /// Scene being edited; `None` is the song's main scene.
     pub scene: Option<String>,
-    /// Selected block (index in the scene's blocks).
-    pub block: Option<usize>,
+    /// Selected blocks (indices in the scene's blocks).
+    pub blocks: Vec<usize>,
+    /// The time selection, in beats.
+    pub range: Option<(f64, f64)>,
+    /// The transport loops `range`, or the whole timeline without one.
+    pub looping: bool,
     /// Active setlist.
     pub setlist: Option<String>,
     /// Selected surface (Surfaces page).
@@ -102,7 +112,7 @@ impl Snap {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Page {
     #[default]
@@ -156,6 +166,8 @@ pub struct App {
     pub message: Option<String>,
     /// Where settings are saved; `None` (the default): nowhere, for tests and tools.
     pub settings_file: Option<PathBuf>,
+    /// Clip files deleted this session, so undo can bring them back: path, content.
+    deleted: Vec<(String, Vec<u8>)>,
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -188,6 +200,7 @@ impl App {
             health: None,
             message: None,
             settings_file: None,
+            deleted: Vec::new(),
         };
         app.ui.setlist = app.project.meta.default_setlist.clone();
         app.ui.song = app.setlist_songs().first().cloned();
@@ -278,7 +291,25 @@ impl App {
         self.last = self.project.clone();
         self.last_label = "";
         self.dirty = true;
+        self.restore_clips();
         self.sync();
+    }
+
+    /// Deleted clips that blocks use again are put back.
+    fn restore_clips(&mut self) {
+        let used: BTreeSet<String> = self.project.songs.values().flat_map(song_clips).collect();
+        let (back, gone): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.deleted).into_iter().partition(|(rel, _)| used.contains(rel));
+        self.deleted = gone;
+        for (rel, bytes) in back {
+            let path = self.project.root.join(&rel);
+            let written =
+                path.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|()| std::fs::write(path, bytes));
+            if let Err(e) = written {
+                self.message = Some(format!("Cannot restore {rel}: {e}"));
+            }
+        }
+        self.clips = clip_files(&self.project.root);
     }
 
     /// Pushes the document to the engine.
@@ -294,6 +325,7 @@ impl App {
             _ => None,
         };
         self.engine.audition(audition.as_deref());
+        self.apply_loop();
         self.health = None;
     }
 
@@ -319,9 +351,202 @@ impl App {
         self.engine.stop();
         self.ui.song = song.map(String::from);
         self.ui.scene = scene.map(String::from);
-        self.ui.block = None;
+        self.ui.blocks.clear();
+        self.ui.range = None;
         self.sync();
         self.engine.seek(0.0);
+    }
+
+    /// Opens `song` in the Songs section.
+    pub fn open_song(&mut self, song: &str) {
+        self.ui.open = Some(song.to_string());
+        self.cue(Some(song), None);
+    }
+
+    /// Empties the Songs section.
+    pub fn close_song(&mut self) {
+        self.ui.open = None;
+        self.ui.blocks.clear();
+        self.ui.range = None;
+        self.ui.looping = false;
+        self.engine.stop();
+        self.apply_loop();
+    }
+
+    /// Tells the engine what loops: the time selection, else the whole timeline.
+    pub fn apply_loop(&self) {
+        let len =
+            self.ui.song.as_ref().and_then(|s| self.project.songs.get(s)).map(|s| s.len(self.ui.scene.as_deref()));
+        let stretch = self.ui.range.or(len.map(|l| (0.0, l)));
+        // Stage mode plays the show as it is.
+        self.engine.set_loop(stretch.filter(|_| self.ui.looping && self.ui.page != Page::Stage));
+    }
+
+    /// A new song (a tempo at the start and nothing else). Returns its name.
+    pub fn new_song(&mut self) -> String {
+        let name = unique_name("New song", |n| self.project.songs.contains_key(n));
+        let tempo = Block::new(0, 0.0, 0.0, BlockKind::Tempo(TempoBlock::default()));
+        let main = Timeline { blocks: vec![tempo], ..Default::default() };
+        self.project.songs.insert(name.clone(), Song { main, ..Default::default() });
+        self.commit("New song");
+        self.open_song(&name);
+        name
+    }
+
+    /// A copy of a song, next to it. Returns its name.
+    pub fn duplicate_song(&mut self, name: &str) -> Option<String> {
+        let copy = self.project.songs.get(name)?.clone();
+        let new = unique_name(name, |n| self.project.songs.contains_key(n));
+        self.project.songs.insert(new.clone(), copy);
+        self.commit("Duplicate song");
+        Some(new)
+    }
+
+    /// Deletes a song and takes it out of the setlists; open, it empties the page.
+    pub fn delete_song(&mut self, name: &str) {
+        self.project.songs.remove(name);
+        for l in self.project.setlists.values_mut() {
+            l.songs.retain(|s| s != name);
+        }
+        if self.ui.open.as_deref() == Some(name) {
+            self.close_song();
+        }
+        if self.ui.song.as_deref() == Some(name) {
+            self.ui.song = self.setlist_songs().first().cloned();
+            self.ui.scene = None;
+        }
+        self.commit("Delete song");
+    }
+
+    /// Setlists holding `song`.
+    pub fn setlists_with(&self, song: &str) -> Vec<String> {
+        let holds = |l: &backline_model::Setlist| l.songs.iter().any(|s| s == song);
+        self.project.setlists.iter().filter(|(_, l)| holds(l)).map(|(n, _)| n.clone()).collect()
+    }
+
+    pub fn add_to_setlist(&mut self, setlist: &str, song: &str) {
+        if let Some(l) = self.project.setlists.get_mut(setlist)
+            && !l.songs.iter().any(|s| s == song)
+        {
+            l.songs.push(song.to_string());
+            self.commit("Add to setlist");
+        }
+    }
+
+    /// Loads a MIDI clip's notes into the document, into every undo step too: from here on undo
+    /// reaches them, whatever was saved to the file since.
+    pub fn open_notes(&mut self, rel: &str) -> Vec<Note> {
+        if let Some(n) = self.project.notes.get(rel) {
+            return n.clone();
+        }
+        // A file that can't be read stays out: nothing may overwrite it.
+        let Ok(notes) = backline_engine::notes::read_notes(&self.project.root.join(rel)) else { return Vec::new() };
+        let all = std::iter::once(&mut self.project).chain(std::iter::once(&mut self.last));
+        for p in all.chain(self.undo.iter_mut()).chain(self.redo.iter_mut()) {
+            p.notes.entry(rel.to_string()).or_insert_with(|| notes.clone());
+        }
+        notes
+    }
+
+    /// A MIDI clip's own length in beats.
+    pub fn midi_beats(&mut self, rel: &str) -> f64 {
+        if let Some(notes) = self.project.notes.get(rel) {
+            return notes.iter().map(|n| n.start + n.len).fold(0.0, f64::max);
+        }
+        self.engine.midi_clip(&self.project.root.join(rel)).map_or(0.0, |c| c.beats)
+    }
+
+    /// A new empty clip in `clips/`, named after `base`. Returns its path.
+    pub fn new_midi_clip(&mut self, base: &str) -> String {
+        let dir = self.project.root.join("clips");
+        let name = unique_name(base, |n| {
+            dir.join(format!("{n}.mid")).exists() || self.project.notes.contains_key(&format!("clips/{n}.mid"))
+        });
+        let rel = format!("clips/{name}.mid");
+        self.project.notes.insert(rel.clone(), Vec::new());
+        self.write_notes();
+        self.clips = clip_files(&self.project.root);
+        rel
+    }
+
+    /// A copy of a clip, for one block alone. Returns its path.
+    pub fn copy_clip(&mut self, rel: &str) -> Result<String, String> {
+        let path = Path::new(rel);
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = path.parent().map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        let full = |name: &str| if dir.is_empty() { format!("{name}.{ext}") } else { format!("{dir}/{name}.{ext}") };
+        let root = self.project.root.clone();
+        let name = unique_name(&stem, |n| root.join(full(n)).exists());
+        let new = full(&name);
+        if !root.as_os_str().is_empty() {
+            std::fs::copy(root.join(rel), root.join(&new)).map_err(|e| format!("{rel}: {e}"))?;
+        }
+        if let Some(notes) = self.project.notes.get(rel).cloned() {
+            self.project.notes.insert(new.clone(), notes);
+        }
+        self.clips = clip_files(&root);
+        Ok(new)
+    }
+
+    /// Every block using clip `old` uses `new`.
+    fn repoint_clip(&mut self, old: &str, new: &str) {
+        for s in self.project.songs.values_mut() {
+            for b in std::iter::once(&mut s.main).chain(s.scenes.values_mut()).flat_map(|t| &mut t.blocks) {
+                match &mut b.kind {
+                    BlockKind::Audio(a) if a.file == old => a.file = new.to_string(),
+                    BlockKind::Midi(m) if m.file == old => m.file = new.to_string(),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Renames a clip file (`name` with its extension) and every use of it. Returns its path.
+    pub fn rename_clip(&mut self, rel: &str, name: &str) -> Result<String, String> {
+        let at = Path::new(rel).parent().unwrap_or(Path::new(""));
+        let new = at.join(name).to_string_lossy().replace('\\', "/");
+        if !backline_model::valid_name(name) || self.project.root.join(&new).exists() {
+            return Err(format!("`{name}` is not a free name"));
+        }
+        std::fs::rename(self.project.root.join(rel), self.project.root.join(&new))
+            .map_err(|e| format!("{rel}: {e}"))?;
+        if let Some(notes) = self.project.notes.remove(rel) {
+            self.project.notes.insert(new.clone(), notes);
+        }
+        self.repoint_clip(rel, &new);
+        self.engine.reload_clips();
+        self.clips = clip_files(&self.project.root);
+        self.commit("Rename clip");
+        Ok(new)
+    }
+
+    /// Deletes a clip file and the blocks that play it. Undo brings both back.
+    pub fn delete_clip(&mut self, rel: &str) -> Result<(), String> {
+        let path = self.project.root.join(rel);
+        let bytes = std::fs::read(&path).map_err(|e| format!("{rel}: {e}"))?;
+        std::fs::remove_file(&path).map_err(|e| format!("{rel}: {e}"))?;
+        self.deleted.push((rel.to_string(), bytes));
+        self.project.notes.remove(rel);
+        let plays = |b: &Block| match &b.kind {
+            BlockKind::Audio(a) => a.file == rel,
+            BlockKind::Midi(m) => m.file == rel,
+            _ => false,
+        };
+        for s in self.project.songs.values_mut() {
+            for t in std::iter::once(&mut s.main).chain(s.scenes.values_mut()) {
+                t.blocks.retain(|b| !plays(b));
+            }
+        }
+        self.ui.blocks.clear();
+        self.clips = clip_files(&self.project.root);
+        self.commit("Delete clip");
+        Ok(())
+    }
+
+    /// Songs playing clip `rel`.
+    pub fn clip_songs(&self, rel: &str) -> Vec<String> {
+        self.project.songs.iter().filter(|(_, s)| song_clips(s).any(|c| c == rel)).map(|(n, _)| n.clone()).collect()
     }
 
     /// Moves the playhead to `beat`. While playing, the move waits for the next `snap` line so
@@ -412,16 +637,10 @@ impl App {
         events
     }
 
-    /// A slot by instance-key owner (`preset/<name>`, `audio/<name>`, `midi/<name>`).
+    /// A slot by instance-key owner (`preset/<name>`).
     pub fn slot_mut(&mut self, owner: &str, slot: &str) -> Option<&mut backline_model::Slot> {
-        let (kind, name) = owner.split_once('/')?;
-        let chain = match kind {
-            "preset" => &mut self.project.presets.get_mut(name)?.chain,
-            "audio" => &mut self.project.audio_players.get_mut(name)?.chain,
-            "midi" => &mut self.project.midi_players.get_mut(name)?.chain,
-            _ => return None,
-        };
-        backline_model::find_mut(chain, slot)
+        let name = owner.strip_prefix("preset/")?;
+        backline_model::find_mut(&mut self.project.presets.get_mut(name)?.chain, slot)
     }
 
     /// Writes changed documents now. In-memory projects (empty root, e.g. on the web) are not
@@ -439,6 +658,7 @@ impl App {
             }
         }
         self.last = self.project.clone();
+        self.write_notes();
         let keep: BTreeSet<String> = self.broken.keys().cloned().collect();
         match self.project.save(&keep) {
             Ok(_) => {
@@ -461,6 +681,18 @@ impl App {
         name
     }
 
+    /// Writes edited notes to their `.mid` files.
+    fn write_notes(&mut self) {
+        if self.project.root.as_os_str().is_empty() {
+            return;
+        }
+        for (rel, notes) in &self.project.notes {
+            if let Err(e) = backline_engine::notes::write_notes(&self.project.root.join(rel), notes) {
+                self.message = Some(format!("Cannot save: {e}"));
+            }
+        }
+    }
+
     pub fn is_dirty(&self) -> bool {
         self.dirty
     }
@@ -473,7 +705,7 @@ impl App {
                 out.insert(rel, t);
             }
         };
-        for dir in ["", "presets", "audio-players", "midi-players", "setlists", "surfaces"] {
+        for dir in ["", "presets", "setlists", "surfaces"] {
             for e in std::fs::read_dir(root.join(dir)).into_iter().flatten().flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
                 visit(if dir.is_empty() { name } else { format!("{dir}/{name}") });
@@ -560,19 +792,14 @@ impl App {
             });
         };
         p.presets.values_mut().for_each(|x| fix(&mut x.chain));
-        for m in p.midi_players.values_mut() {
-            fix(&mut m.chain);
-            if m.instrument.as_deref() == Some(old) {
-                m.instrument = Some(new.into());
-            }
-        }
         for song in p.songs.values_mut() {
             for t in std::iter::once(&mut song.main).chain(song.scenes.values_mut()) {
                 for b in &mut t.blocks {
-                    if let backline_model::BlockKind::Preset(x) = &mut b.kind
-                        && x.name == old
-                    {
-                        x.name = new.into();
+                    match &mut b.kind {
+                        BlockKind::Preset(x) if x.name == old => x.name = new.into(),
+                        BlockKind::Audio(x) if x.patch.as_deref() == Some(old) => x.patch = Some(new.into()),
+                        BlockKind::Midi(x) if x.patch.as_deref() == Some(old) => x.patch = Some(new.into()),
+                        _ => {}
                     }
                 }
             }
@@ -613,6 +840,9 @@ impl App {
         if self.ui.song.as_deref() == Some(old) {
             self.ui.song = Some(new.into());
         }
+        if self.ui.open.as_deref() == Some(old) {
+            self.ui.open = Some(new.into());
+        }
         self.commit("Rename song");
         Ok(())
     }
@@ -627,7 +857,16 @@ impl App {
     }
 }
 
-/// Writes an empty project (default players) into `root`.
+/// Clips a song plays.
+fn song_clips(s: &Song) -> impl Iterator<Item = String> {
+    std::iter::once(&s.main).chain(s.scenes.values()).flat_map(|t| &t.blocks).filter_map(|b| match &b.kind {
+        BlockKind::Audio(a) => Some(a.file.clone()),
+        BlockKind::Midi(m) => Some(m.file.clone()),
+        _ => None,
+    })
+}
+
+/// Writes an empty project into `root`.
 pub fn new_project(root: &Path) -> Result<(), String> {
     Project::new(root.to_path_buf()).save(&BTreeSet::new()).map(|_| ())
 }

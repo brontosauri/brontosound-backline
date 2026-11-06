@@ -17,6 +17,8 @@ const fn hex(v: u32) -> Color32 {
 // Surfaces, darkest to lightest. Fields sink below the panel; buttons rise above it.
 pub const FIELD: Color32 = hex(0x11121B);
 pub const GROUND: Color32 = hex(0x181823);
+/// The strip the timeline's tabs sit on.
+pub const GROUND_DEEP: Color32 = hex(0x161620);
 pub const PANEL: Color32 = hex(0x1F1F2B);
 pub const CARD: Color32 = hex(0x282936);
 pub const HOVER: Color32 = hex(0x323341);
@@ -34,11 +36,14 @@ pub const DASH_STRONG: Color32 = hex(0x55566C);
 pub const VALUE: Color32 = hex(0x8E90A8);
 pub const FIELD_HOVER: Color32 = hex(0x4A4B5E);
 pub const NAV_HOVER: Color32 = hex(0x232432);
-/// Timeline: labelled bars, other bars, beats; empty steps of a drum grid.
+/// Timeline: labelled bars, other bars, beats.
 pub const RULER_MAJOR: Color32 = hex(0x44465A);
 pub const GRID_BAR: Color32 = hex(0x262633);
 pub const GRID_BEAT: Color32 = hex(0x20202B);
-pub const CELL: Color32 = hex(0x2A2A37);
+/// Menus: their fill and border, the second line of a row.
+pub const MENU: Color32 = hex(0x2A2B39);
+pub const MENU_LINE: Color32 = hex(0x3E3F52);
+pub const DETAIL: Color32 = hex(0xA9ABBF);
 pub const MENU_HOVER: Color32 = hex(0x343546);
 pub const MENU_SELECTED: Color32 = hex(0x3A3B4E);
 pub const KEY_WHITE: Color32 = hex(0xE6E6EE);
@@ -151,6 +156,19 @@ pub fn galley_w(p: &Painter, text: &str, size: f32, weight: f32, width: f32, max
     p.layout_job(job)
 }
 
+/// Lays out text wrapped at `max_width`, left-aligned, for the painter (placeholder color).
+pub fn galley_left(p: &Painter, text: &str, size: f32, weight: f32, max_width: f32) -> Arc<Galley> {
+    let format = TextFormat {
+        font_id: FontId::proportional(size),
+        color: Color32::PLACEHOLDER,
+        coords: coords(weight, 100.0),
+        ..Default::default()
+    };
+    let mut job = LayoutJob::single_section(text.to_owned(), format);
+    job.wrap.max_width = max_width.max(1.0);
+    p.layout_job(job)
+}
+
 /// Lays out text wrapped at `max_width`, for the painter (placeholder color).
 pub fn galley_wrap(p: &Painter, text: &str, size: f32, weight: f32, max_width: f32) -> Arc<Galley> {
     let format = TextFormat {
@@ -163,22 +181,6 @@ pub fn galley_wrap(p: &Painter, text: &str, size: f32, weight: f32, max_width: f
     job.wrap.max_width = max_width.max(1.0);
     job.halign = egui::Align::Center;
     p.layout_job(job)
-}
-
-/// Mixed sizes on one line, bottoms aligned: "Bar 15.3". Parts are (text, size, weight, color).
-pub fn job(parts: &[(String, f32, f32, Color32)]) -> LayoutJob {
-    let mut job = LayoutJob::default();
-    for (text, size, weight, color) in parts {
-        let format = TextFormat {
-            font_id: FontId::proportional(*size),
-            color: *color,
-            coords: coords(*weight, 100.0),
-            valign: egui::Align::BOTTOM,
-            ..Default::default()
-        };
-        job.append(text, 0.0, format);
-    }
-    job
 }
 
 /// Paints `parts` (text, size, weight, color) left to right on one baseline; returns the

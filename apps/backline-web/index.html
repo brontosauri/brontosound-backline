@@ -2,12 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
   <title>Brontosound Backline</title>
   <link data-trunk rel="rust" data-bin="backline-web" data-wasm-opt="z" />
   <style>
     html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #14161a; }
-    #app { position: absolute; inset: 0; width: 100%; height: 100%; }
+    /* Pinches and long-presses belong to the app, not the browser. */
+    #app { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; user-select: none;
+      -webkit-user-select: none; -webkit-touch-callout: none; }
   </style>
   <script>
     // Browsers start audio suspended until a user gesture: resume every AudioContext on the first one.

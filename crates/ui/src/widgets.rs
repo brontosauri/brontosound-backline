@@ -10,6 +10,7 @@ use egui::{
     StrokeKind, TextEdit, Ui, UiBuilder, Vec2, WidgetInfo, pos2, vec2,
 };
 use std::f32::consts::PI;
+use std::ops::RangeInclusive;
 
 /// A panel on the ground.
 pub fn panel() -> Frame {
@@ -28,6 +29,20 @@ pub fn region<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
     add(&mut child)
 }
 
+/// Whether the window lays out for fingers.
+pub fn touch(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::unique("touch"))).unwrap_or(false)
+}
+
+pub fn set_touch(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("touch"), on));
+}
+
+/// A control's height: nothing tappable under 44.
+fn target(ui: &Ui, height: f32) -> f32 {
+    if touch(ui.ctx()) { height.max(44.0) } else { height }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Look {
     /// Amber: the one main action.
@@ -42,6 +57,7 @@ pub enum Look {
 
 /// A button with an optional icon.
 pub fn button(ui: &mut Ui, look: Look, icon: Option<Icon>, text: &str, height: f32) -> Response {
+    let height = target(ui, height);
     let (size, weight) = if look == Look::Primary { (14.0, 650.0) } else { (13.5, 600.0) };
     let g = theme::galley(ui.painter(), text, size, weight, f32::INFINITY);
     let pad = if icon.is_some() { 10.0 } else { 14.0 };
@@ -89,6 +105,7 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
 }
 
 pub fn icon_button_sized(ui: &mut Ui, icon: Icon, tip: &str, size: f32, color: Color32) -> Response {
+    let size = target(ui, size);
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     if ui.is_rect_visible(rect) {
         let hot = resp.hovered() || resp.has_focus();
@@ -114,7 +131,8 @@ pub fn select<R>(
     width: f32,
     items: impl FnOnce(&mut Ui) -> R,
 ) -> Option<R> {
-    select_h(ui, id, text, width, 34.0, items)
+    let height = target(ui, 34.0);
+    select_h(ui, id, text, width, height, items)
 }
 
 pub fn select_h<R>(
@@ -157,8 +175,8 @@ pub fn select_h<R>(
 }
 
 /// A title that opens a menu: attach one with `egui::Popup::menu`.
-pub fn title_button(ui: &mut Ui, text: &str, size: f32) -> Response {
-    let g = theme::galley_w(ui.painter(), text, size, 700.0, 92.0, 420.0);
+pub fn title_button(ui: &mut Ui, text: &str, size: f32, width: f32) -> Response {
+    let g = theme::galley_w(ui.painter(), text, size, 700.0, 92.0, width);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 42.0, (size * 1.8).round()), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
@@ -488,7 +506,8 @@ pub fn editable_title(ui: &mut Ui, salt: &str, name: &str, size: f32) -> Option<
 
 /// An on/off switch.
 pub fn switch(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
-    switch_sized(ui, on, label, vec2(36.0, 22.0))
+    let size = if touch(ui.ctx()) { vec2(46.0, 28.0) } else { vec2(36.0, 22.0) };
+    switch_sized(ui, on, label, size)
 }
 
 pub fn switch_small(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
@@ -541,15 +560,37 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
     changed
 }
 
-/// `text` between − and + buttons; returns −1, 0 or +1.
-pub fn stepper(ui: &mut Ui, text: &str, width: f32) -> i32 {
-    let (rect, resp) = ui.allocate_exact_size(vec2(width, 32.0), Sense::hover());
+/// What a [`stepper`] gave this frame.
+pub enum Step {
+    Same,
+    By(i32),
+    /// What was typed, confirmed.
+    Typed(String),
+}
+
+/// What a [`stepper`] holds while it is typed in.
+#[derive(Clone, Default)]
+struct Typing {
+    buf: String,
+    /// What it showed when typing began.
+    value: String,
+    /// The last frame it was drawn.
+    frame: u64,
+    focused: bool,
+}
+
+/// `text` between − and + buttons. A click on it types: it starts as `start`, all selected; Enter
+/// or a click away confirms, Esc cancels.
+pub fn stepper(ui: &mut Ui, text: &str, start: &str, width: f32) -> Step {
+    let height = target(ui, 32.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let p = ui.painter().clone();
     p.rect(rect, 8.0, theme::FIELD, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-    let mut out = 0;
+    let mut out = Step::Same;
+    let step = (height - 4.0).max(28.0);
     for (sign, icon, r) in [
-        (-1, Icon::Minus, Rect::from_min_size(rect.min, vec2(28.0, 32.0))),
-        (1, Icon::Plus, Rect::from_min_size(pos2(rect.right() - 28.0, rect.top()), vec2(28.0, 32.0))),
+        (-1, Icon::Minus, Rect::from_min_size(rect.min, vec2(step, height))),
+        (1, Icon::Plus, Rect::from_min_size(pos2(rect.right() - step, rect.top()), vec2(step, height))),
     ] {
         let tip = if sign < 0 { "Less" } else { "More" };
         let b = ui.interact(r, resp.id.with(sign), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
@@ -559,11 +600,119 @@ pub fn stepper(ui: &mut Ui, text: &str, width: f32) -> i32 {
         icons::paint(&p, Rect::from_center_size(r.center(), Vec2::splat(13.0)), icon, theme::TEXT2);
         b.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
         if b.clicked() {
-            out = sign;
+            out = Step::By(sign);
         }
     }
-    theme::text_max(&p, rect.center(), Align2::CENTER_CENTER, text, 13.0, 400.0, theme::TEXT, width - 60.0);
+    let id = resp.id.with("typing");
+    let frame = ui.ctx().cumulative_frame_nr();
+    let held = ui.data(|d| d.get_temp::<Typing>(id));
+    // A field that went away, or now shows another value, drops what was typed.
+    let typing = held.filter(|t| t.value == text && t.frame + 1 >= frame);
+    let middle = rect.shrink2(vec2(step, 0.0));
+    if let Some(mut t) = typing {
+        let field = TextEdit::singleline(&mut t.buf)
+            .id(id)
+            .frame(Frame::NONE)
+            .font(FontId::proportional(13.0))
+            .align(Align2::CENTER_CENTER)
+            .desired_width(middle.width());
+        let r = ui.put(middle, field);
+        if !t.focused {
+            r.request_focus();
+            let mut state = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+            let end = egui::text::CCursor::new(t.buf.chars().count());
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), end)));
+            state.store(ui.ctx(), id);
+        }
+        if t.focused && !r.has_focus() {
+            ui.data_mut(|d| d.remove_temp::<Typing>(id));
+            if !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                out = Step::Typed(t.buf);
+            }
+        } else {
+            (t.focused, t.frame) = (true, frame);
+            ui.data_mut(|d| d.insert_temp(id, t));
+            ui.ctx().request_repaint();
+        }
+    } else {
+        theme::text_max(&p, rect.center(), Align2::CENTER_CENTER, text, 13.0, 400.0, theme::TEXT, width - 60.0);
+        let zone = ui.interact(middle, id.with("zone"), Sense::click()).on_hover_cursor(CursorIcon::Text);
+        zone.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+        if zone.clicked() {
+            let typing = Typing { buf: start.to_string(), value: text.to_string(), frame, focused: false };
+            ui.data_mut(|d| d.insert_temp(id, typing));
+            ui.ctx().request_repaint();
+        }
+    }
     out
+}
+
+/// The number `text` starts with: "120 bpm", "-3", "1,5".
+fn read_number(text: &str) -> Option<f64> {
+    let t = text.trim().replace(',', ".").replace('−', "-");
+    let end = t.char_indices().find(|(i, c)| !(c.is_ascii_digit() || *c == '.' || (*i == 0 && "+-".contains(*c))));
+    t.get(..end.map_or(t.len(), |e| e.0))?.parse().ok()
+}
+
+/// A number box: − and + move `value` by `step`, a click types it. `text`: how it reads. Returns
+/// whether it changed.
+pub fn number(ui: &mut Ui, value: &mut f64, step: f64, range: RangeInclusive<f64>, text: &str, width: f32) -> bool {
+    let start = ((*value * 100.0).round() / 100.0).to_string();
+    let to = match stepper(ui, text, &start, width) {
+        Step::Same => return false,
+        Step::By(d) => *value + f64::from(d) * step,
+        Step::Typed(t) => match read_number(&t) {
+            Some(x) => x,
+            None => return false,
+        },
+    };
+    let to = to.clamp(*range.start(), *range.end());
+    let changed = to != *value;
+    *value = to;
+    changed
+}
+
+/// [`number`] for whole numbers: returns the new value.
+pub fn whole(ui: &mut Ui, value: i32, step: i32, range: RangeInclusive<i32>, text: &str, width: f32) -> i32 {
+    let mut x = f64::from(value);
+    let (low, high) = (f64::from(*range.start()), f64::from(*range.end()));
+    number(ui, &mut x, f64::from(step), low..=high, text, width);
+    x.round() as i32
+}
+
+/// A number box of a MIDI note: types "C3", "F#2" or a number.
+pub fn note_box(ui: &mut Ui, note: u8, range: RangeInclusive<u8>, width: f32) -> u8 {
+    let to = match stepper(ui, &note_name(note), &note_name(note), width) {
+        Step::Same => return note,
+        Step::By(d) => i32::from(note) + d,
+        Step::Typed(t) => match note_number(&t) {
+            Some(n) => n,
+            None => return note,
+        },
+    };
+    to.clamp(i32::from(*range.start()), i32::from(*range.end())) as u8
+}
+
+/// The note `text` names, the way [`note_name`] writes it, or by number.
+fn note_number(text: &str) -> Option<i32> {
+    let t = text.trim().to_uppercase();
+    if let Ok(n) = t.parse() {
+        return Some(n);
+    }
+    let mut chars = t.chars();
+    let base = match chars.next()? {
+        'C' => 0,
+        'D' => 2,
+        'E' => 4,
+        'F' => 5,
+        'G' => 7,
+        'A' => 9,
+        'B' => 11,
+        _ => return None,
+    };
+    let rest = chars.as_str();
+    let (sharp, octave) = rest.strip_prefix('#').map_or((0, rest), |r| (1, r));
+    Some(base + sharp + (octave.replace('−', "-").parse::<i32>().ok()? + 2).checked_mul(12)?)
 }
 
 fn track(p: &Painter, rect: Rect, from: f32, to: f32) {
@@ -650,11 +799,6 @@ pub fn dial(ui: &mut Ui, t: &mut f32, size: f32, color: Color32) -> Response {
         p.line_segment([c + dir * (r * 0.2), c + dir * (r - 5.5)], Stroke::new(1.75, theme::TEXT2));
     }
     resp.on_hover_cursor(CursorIcon::Grab)
-}
-
-/// A parameter knob: drag up/down, double-click for the default. Name and value below.
-pub fn knob(ui: &mut Ui, value: &mut f32, info: &ParamInfo, color: Color32) -> Response {
-    knob_sized(ui, value, info, color, false, theme::TEXT3)
 }
 
 /// A [`knob`] whose name is in `name_color` (amber: the hovered control turns it).

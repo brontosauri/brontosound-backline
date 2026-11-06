@@ -4,9 +4,9 @@
 
 | Crate | Role |
 |---|---|
-| `backline-model` | The document: types, JSON files, scenes, tempo map. No audio. |
+| `backline-model` | The document: types, JSON files, scenes, tempo map, timeline edits. No audio. |
 | `backline-devices` | One registry for every device: our instruments and MIDI effects, Soundcraft's effects, external plugins. |
-| `backline-engine` | Realtime engine: chains, sequencer, audio (cpal) and MIDI (midir) I/O. |
+| `backline-engine` | Realtime engine: chains, sequencer, audio (cpal) and MIDI (midir) I/O, note edits. |
 | `backline-app` | The app without UI: undo, autosave, file watching, health checks, demo project, MCP server. |
 | `backline-ui` | The egui UI. `theme.rs` is the design system: colors, shapes, Archivo (`fonts/`, OFL). |
 | `apps/backline` | Desktop binary and CLI (`mcp`, `demo`). |
@@ -20,16 +20,25 @@ Each crate depends only on crates above it in this table. From Soundcraft (git d
 
 1. The UI (or MCP) edits `app.project` and calls `app.commit(label)`: undo snapshot, autosave
    timer, `engine.sync`.
-2. `Engine::sync` resolves every preset and player into a spec (devices depth-first) and diffs it
+2. `Engine::sync` resolves every preset into a spec (devices depth-first) and diffs it
    with the running one: changed values become parameter messages; a new or moved device
    rebuilds that instance only. Instances are built on the UI thread and moved to the audio
    thread.
 3. Every preset is a live instance for its editor, plus one per input that preset blocks play it
-   from, so a preset change on stage is instant and inputs never share notes, knobs or outputs.
+   from and one per output that clips play it to, so a preset change on stage is instant and inputs
+   never share notes, knobs or outputs.
    An instance processes only while it plays or rings out (a few seconds of tail), so idle
    instances cost nothing.
 4. The song (with scenes expanded) becomes a list of timed items. The audio thread plays it:
-   preset blocks switch what each input bus feeds, clips render into their player instances.
+   preset blocks switch what each input bus feeds, clips render into their instances.
+
+Timeline edits (`crates/model/src/edit.rs`) are pure functions on a `Song`: the UI and MCP run them
+on a copy, which replaces the song unless a rule says no. Edited notes are part of the document
+(`Project::notes`), so undo reaches them; save writes them to their `.mid` files.
+
+Warp keeps pitch with overlapping grains read around the place the tempo asks for. It works from
+the position alone, so it follows tempo curves and seeks, allocates nothing, and changes nothing
+where the tempo is the file's own.
 
 ## Threads
 
@@ -59,3 +68,10 @@ The UI's generic knobs work for every plugin. A plugin's own window:
 
 Scanning loads every binary, so it runs on a background thread when asked for. On the web only
 built-in devices exist and projects live in memory.
+
+## Screens and fingers
+
+`View::fit` says how the window lays out: narrow (under 1240 wide, an icon rail, Files over the page)
+and touch (bigger targets, no hover). The timeline has one pointer state machine: a press turns into
+a gesture once it moves or holds, so mouse and fingers differ only in which gesture it becomes. The
+web build gets this today; iOS and Android still need packaging.

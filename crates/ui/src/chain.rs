@@ -1,4 +1,4 @@
-//! Sound chains, shared by patches and players: devices as blocks joined by cables (pink carries
+//! Sound chains of patches: devices as blocks joined by cables (pink carries
 //! MIDI, cyan carries audio) with a meter on each, where dragged devices and patches drop, and
 //! what is selected in a chain: a device's knobs, a rack's layers or a patch block's own chain,
 //! each opening below the chain that holds it.
@@ -168,14 +168,6 @@ fn icon(s: &Slot) -> Icon {
         },
         SlotKind::Chain { chain, .. } => look_of(flow_of(chain)).0,
         _ => Icon::Keyboard,
-    }
-}
-
-/// The signal after `s` is still MIDI when it was MIDI before and `s` is a MIDI effect.
-fn midi_after(s: &Slot, midi: bool) -> bool {
-    match &s.kind {
-        SlotKind::Device { plugin, .. } => midi && backline_devices::kind(plugin) == Some(Kind::MidiEffect),
-        _ => false,
     }
 }
 
@@ -1357,13 +1349,13 @@ fn layer_row(ui: &mut Ui, l: &mut Layer, k: usize, open: bool, selected: bool, o
     ui.painter().rect_filled(r, 3.0, layer_color(k));
     out.changed |= widgets::inline_field(ui, &mut l.name, 140.0).changed();
     widgets::label(ui, "Keys");
-    let d = widgets::stepper(ui, &widgets::note_name(l.keys[0]), 92.0);
-    l.keys[0] = (i32::from(l.keys[0]) + d).clamp(0, i32::from(l.keys[1])) as u8;
-    out.changed |= d != 0;
+    let low = widgets::note_box(ui, l.keys[0], 0..=l.keys[1], 92.0);
+    out.changed |= low != l.keys[0];
+    l.keys[0] = low;
     widgets::label(ui, "to");
-    let d = widgets::stepper(ui, &widgets::note_name(l.keys[1]), 92.0);
-    l.keys[1] = (i32::from(l.keys[1]) + d).clamp(i32::from(l.keys[0]), 127) as u8;
-    out.changed |= d != 0;
+    let high = widgets::note_box(ui, l.keys[1], l.keys[0]..=127, 92.0);
+    out.changed |= high != l.keys[1];
+    l.keys[1] = high;
     widgets::label(ui, "Level");
     let mut t = (l.volume_db + 60.0) / 72.0;
     if widgets::slider(ui, &mut t, 90.0).changed() {
@@ -1384,94 +1376,6 @@ fn layer_row(ui: &mut Ui, l: &mut Layer, k: usize, open: bool, selected: bool, o
         }
     });
     act
-}
-
-/// Small cards for a chain (players), then a drop zone. Clicking a card selects it.
-fn cards(
-    ui: &mut Ui,
-    chain: &mut Vec<Slot>,
-    ids: &mut Vec<String>,
-    selected: &mut Option<String>,
-    drop: &str,
-    midi: bool,
-    out: &mut Out,
-) {
-    let mut op = None;
-    let n = chain.len();
-    let mut flow = midi;
-    for (i, slot) in chain.iter_mut().enumerate() {
-        if i > 0 {
-            cable(ui, 18.0, 76.0, flow);
-        }
-        let (rect, resp) = ui.allocate_exact_size(vec2(124.0, 76.0), Sense::click());
-        let is_sel = selected.as_deref() == Some(slot.id.as_str());
-        let (name, sig) = label(slot);
-        let p = ui.painter();
-        let fill = if resp.hovered() { theme::HOVER } else { theme::CARD };
-        let stroke = if is_sel { Stroke::new(1.5, theme::ACCENT) } else { Stroke::new(1.0, fill) };
-        p.rect(rect, 10.0, fill, stroke, StrokeKind::Inside);
-        let fade = if slot.bypass { 0.45 } else { 1.0 };
-        let tile = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(22.0));
-        widgets::paint_tile(p, tile, icon(slot), sig.tile, sig.color.gamma_multiply(fade));
-        let at = pos2(tile.right() + 7.0, tile.center().y);
-        theme::text_max(
-            p,
-            at,
-            Align2::LEFT_CENTER,
-            &name,
-            13.0,
-            650.0,
-            theme::TEXT.gamma_multiply(fade),
-            rect.right() - at.x - 8.0,
-        );
-        let summary = if slot.bypass { "Off".to_string() } else { summary(slot) };
-        let at = pos2(rect.left() + 10.0, rect.bottom() - 10.0);
-        theme::text_max(p, at, Align2::LEFT_BOTTOM, &summary, 12.0, 400.0, theme::TEXT3, rect.width() - 20.0);
-        if resp.clicked() {
-            *selected = if is_sel { None } else { Some(slot.id.clone()) };
-        }
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand).context_menu(|ui| {
-            if let Some(o) = menu(ui, slot, i, n, out) {
-                op = Some((slot.id.clone(), o));
-            }
-        });
-        flow = midi_after(slot, flow);
-    }
-    if n > 0 {
-        cable(ui, 18.0, 76.0, flow);
-    }
-    let r = widgets::drop_zone(ui, vec2(96.0, 76.0), drop);
-    if let Some(d) = r.dnd_release_payload::<Drag>() {
-        let fits = match &*d {
-            Drag::Device(id) => {
-                let kind = backline_devices::kind(id);
-                if midi { kind == Some(Kind::MidiEffect) } else { kind == Some(Kind::AudioEffect) }
-            }
-            _ => false,
-        };
-        if let (true, Drag::Device(plugin)) = (fits, &*d) {
-            let slot = adopt(vec![device_slot(plugin)], ids).remove(0);
-            *selected = Some(slot.id.clone());
-            chain.push(slot);
-            out.changed = true;
-        }
-    }
-    if let Some((id, o)) = op {
-        out.changed |= apply(chain, &id, o);
-    }
-}
-
-/// A device's first setting, in words: "Ceiling −1.0 dB".
-fn summary(s: &Slot) -> String {
-    match &s.kind {
-        SlotKind::Device { plugin, params, .. } => backline_devices::info(plugin)
-            .and_then(|i| i.params.first())
-            .map(|p| format!("{} {}", p.name, p.format(params.get(p.id).copied().unwrap_or(p.default))))
-            .unwrap_or_default(),
-        SlotKind::Preset { .. } => "Patch".into(),
-        SlotKind::Layers { layers } => format!("{} layers", layers.len()),
-        SlotKind::Chain { chain, .. } => format!("{} devices", chain.len()),
-    }
 }
 
 /// Puts `target` on control `to` (`None`: a new control named `name`).
@@ -1499,132 +1403,6 @@ pub(crate) fn toggle_target(chain: &mut [Slot], controls: &mut [Control], c: usi
             curve: Curve::Linear,
         });
     }
-}
-
-/// How a player's chain ends.
-pub(crate) enum End<'a> {
-    /// Audio out to one of `options`.
-    Output(&'a mut String, &'a [String]),
-    /// A patch that plays the notes (then audio out), or none (then a MIDI output).
-    Instrument {
-        instrument: &'a mut Option<String>,
-        presets: &'a [String],
-        output: &'a mut String,
-        audio: &'a [String],
-        midi: &'a [String],
-    },
-}
-
-/// A player's chain, compact: effects, then where the sound goes. Clicking an effect shows its
-/// knobs below. True when something changed.
-pub(crate) fn small(ui: &mut Ui, key: &str, chain: &mut Vec<Slot>, drop: &str, midi: bool, end: End) -> bool {
-    let sel_id = egui::Id::unique(("player_selection", key));
-    let mut sel: Option<String> = ui.data(|d| d.get_temp(sel_id)).unwrap_or(None);
-    let mut ids = slot_ids(chain);
-    let mut out = Out::default();
-    egui::ScrollArea::horizontal().id_salt(("player_chain", key)).show(ui, |ui| {
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            cards(ui, chain, &mut ids, &mut sel, drop, midi, &mut out);
-            match end {
-                End::Output(output, options) => {
-                    cable(ui, 24.0, 76.0, midi);
-                    out.changed |= output_node(ui, output, options, false);
-                }
-                End::Instrument { instrument, presets, output, audio, midi: outs } => {
-                    cable(ui, 24.0, 76.0, true);
-                    out.changed |= instrument_card(ui, instrument, presets);
-                    let sound = instrument.is_some();
-                    cable(ui, 24.0, 76.0, !sound);
-                    let options = if sound { audio } else { outs };
-                    out.changed |= output_node(ui, output, options, !sound);
-                }
-            }
-        });
-    });
-    if let Some(id) = sel.clone()
-        && let Some(slot) = find_mut(chain, &id)
-        && let SlotKind::Device { plugin, params, .. } = &mut slot.kind
-        && let Some(info) = backline_devices::info(plugin)
-    {
-        let color = theme::kind(backline_devices::kind(plugin)).color;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(4.0, 8.0);
-            for p in info.params.iter().take(64) {
-                let mut v = params.get(p.id).copied().unwrap_or(p.default);
-                if widgets::knob(ui, &mut v, p, color).changed() {
-                    params.insert(p.id.to_string(), v);
-                    out.changed = true;
-                }
-            }
-        });
-    }
-    ui.data_mut(|d| d.insert_temp(sel_id, sel));
-    out.changed
-}
-
-fn output_node(ui: &mut Ui, output: &mut String, options: &[String], midi: bool) -> bool {
-    let (icon, sig) = if midi { (Icon::Midi, theme::MIDI) } else { (Icon::Speaker, theme::AUDIO) };
-    let text = if output.is_empty() { "Pick one" } else { output.as_str() };
-    let resp = node(ui, 64.0, 76.0, 19.0, (icon, sig), text, "")
-        .on_hover_text("Where the sound goes")
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut changed = false;
-    egui::Popup::menu(&resp).width(200.0).show(|ui| {
-        for o in options {
-            if widgets::item(ui, o == output, o).clicked() {
-                *output = o.clone();
-                changed = true;
-            }
-        }
-        if options.is_empty() {
-            widgets::hint(ui, "Set up outputs in Settings.");
-        }
-    });
-    changed
-}
-
-fn instrument_card(ui: &mut Ui, instrument: &mut Option<String>, presets: &[String]) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(124.0, 76.0), Sense::click());
-    let p = ui.painter();
-    match instrument.as_deref() {
-        Some(name) => {
-            p.rect_filled(rect, 10.0, if resp.hovered() { theme::HOVER } else { theme::CARD });
-            let tile = Rect::from_min_size(rect.min + vec2(10.0, 10.0), Vec2::splat(22.0));
-            widgets::paint_tile(p, tile, Icon::Keyboard, INSTRUMENT.tile, INSTRUMENT.color);
-            let at = pos2(tile.right() + 7.0, tile.center().y);
-            theme::text_max(p, at, Align2::LEFT_CENTER, name, 13.0, 650.0, theme::TEXT, rect.right() - at.x - 8.0);
-            theme::text(
-                p,
-                pos2(rect.left() + 10.0, rect.bottom() - 10.0),
-                Align2::LEFT_BOTTOM,
-                "Patch",
-                12.0,
-                400.0,
-                theme::TEXT3,
-            );
-        }
-        None => {
-            widgets::dashed(p, rect.shrink(0.75), 10.0, theme::DASH);
-            theme::text(p, rect.center(), Align2::CENTER_CENTER, "No instrument", 12.5, 400.0, theme::TEXT3);
-        }
-    }
-    let resp = resp.on_hover_text("The patch that plays these notes").on_hover_cursor(egui::CursorIcon::PointingHand);
-    let mut changed = false;
-    egui::Popup::menu(&resp).width(220.0).show(|ui| {
-        for n in presets {
-            if widgets::item(ui, instrument.as_ref() == Some(n), n).clicked() {
-                *instrument = Some(n.clone());
-                changed = true;
-            }
-        }
-        ui.separator();
-        if widgets::item(ui, instrument.is_none(), "No instrument: send MIDI out").clicked() {
-            *instrument = None;
-            changed = true;
-        }
-    });
-    changed
 }
 
 #[cfg(test)]

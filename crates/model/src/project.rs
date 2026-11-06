@@ -3,15 +3,13 @@
 //! ```text
 //! project.json                    Meta
 //! presets/<name>.json             Preset
-//! audio-players/<name>.json       AudioPlayer
-//! midi-players/<name>.json        MidiPlayer
 //! songs/<song>/song.json          Song main scene
 //! songs/<song>/<scene>.scene.json Scene
 //! setlists/<name>.json            Setlist
 //! surfaces/<name>.json            Surface (custom layouts)
 //! ```
 
-use crate::{AudioPlayer, MidiPlayer, Preset, Song, Surface, Timeline};
+use crate::{Preset, Song, Surface, Timeline};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -33,16 +31,29 @@ pub struct Setlist {
     pub songs: Vec<String>,
 }
 
+/// A note of a MIDI clip, in beats from the clip's start.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub start: f64,
+    pub len: f64,
+    pub pitch: u8,
+    pub velocity: u8,
+    /// MIDI channel, 0-15.
+    #[serde(default)]
+    pub channel: u8,
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Project {
     pub root: PathBuf,
     pub meta: Meta,
     pub presets: BTreeMap<String, Preset>,
-    pub audio_players: BTreeMap<String, AudioPlayer>,
-    pub midi_players: BTreeMap<String, MidiPlayer>,
     pub songs: BTreeMap<String, Song>,
     pub setlists: BTreeMap<String, Setlist>,
     pub surfaces: BTreeMap<String, Surface>,
+    /// Notes of the MIDI clips opened for editing, by project-relative path. The `.mid` files stay
+    /// the truth: this is what undo can reach, written back on save.
+    pub notes: BTreeMap<String, Vec<Note>>,
 }
 
 /// A document of the project, i.e. one JSON file.
@@ -50,8 +61,6 @@ pub struct Project {
 pub enum Doc {
     Meta,
     Preset(String),
-    AudioPlayer(String),
-    MidiPlayer(String),
     Song(String),
     Scene(String, String),
     Setlist(String),
@@ -66,8 +75,6 @@ impl Doc {
         match self {
             Doc::Meta => "project.json".into(),
             Doc::Preset(n) => format!("presets/{n}.json"),
-            Doc::AudioPlayer(n) => format!("audio-players/{n}.json"),
-            Doc::MidiPlayer(n) => format!("midi-players/{n}.json"),
             Doc::Song(n) => format!("songs/{n}/song.json"),
             Doc::Scene(s, n) => format!("songs/{s}/{n}{SCENE_EXT}"),
             Doc::Setlist(n) => format!("setlists/{n}.json"),
@@ -82,8 +89,6 @@ impl Doc {
         Some(match parts.as_slice() {
             ["project.json"] => Doc::Meta,
             ["presets", f] => Doc::Preset(stem(f, ".json")?),
-            ["audio-players", f] => Doc::AudioPlayer(stem(f, ".json")?),
-            ["midi-players", f] => Doc::MidiPlayer(stem(f, ".json")?),
             ["setlists", f] => Doc::Setlist(stem(f, ".json")?),
             ["surfaces", f] => Doc::Surface(stem(f, ".json")?),
             ["songs", s, "song.json"] if crate::valid_name(s) => Doc::Song((*s).into()),
@@ -102,12 +107,9 @@ fn parse<T: serde::de::DeserializeOwned>(json: &str) -> Result<T, String> {
 }
 
 impl Project {
-    /// An empty project with the default players.
+    /// An empty project.
     pub fn new(root: PathBuf) -> Self {
-        let mut p = Project { root, ..Default::default() };
-        p.audio_players.insert(crate::DEFAULT.into(), AudioPlayer::default());
-        p.midi_players.insert(crate::DEFAULT.into(), MidiPlayer::default());
-        p
+        Project { root, ..Default::default() }
     }
 
     /// Folder name.
@@ -119,8 +121,6 @@ impl Project {
     pub fn docs(&self) -> Vec<Doc> {
         let mut docs = vec![Doc::Meta];
         docs.extend(self.presets.keys().cloned().map(Doc::Preset));
-        docs.extend(self.audio_players.keys().cloned().map(Doc::AudioPlayer));
-        docs.extend(self.midi_players.keys().cloned().map(Doc::MidiPlayer));
         for (name, song) in &self.songs {
             docs.push(Doc::Song(name.clone()));
             docs.extend(song.scenes.keys().map(|s| Doc::Scene(name.clone(), s.clone())));
@@ -135,8 +135,6 @@ impl Project {
         match doc {
             Doc::Meta => pretty(&self.meta),
             Doc::Preset(n) => pretty(self.presets.get(n)?),
-            Doc::AudioPlayer(n) => pretty(self.audio_players.get(n)?),
-            Doc::MidiPlayer(n) => pretty(self.midi_players.get(n)?),
             Doc::Song(n) => pretty(&self.songs.get(n)?.main),
             Doc::Scene(s, n) => pretty(self.songs.get(s)?.scenes.get(n)?),
             Doc::Setlist(n) => pretty(self.setlists.get(n)?),
@@ -149,8 +147,6 @@ impl Project {
         match doc {
             Doc::Meta => self.meta = parse(json)?,
             Doc::Preset(n) => _ = self.presets.insert(n.clone(), parse(json)?),
-            Doc::AudioPlayer(n) => _ = self.audio_players.insert(n.clone(), parse(json)?),
-            Doc::MidiPlayer(n) => _ = self.midi_players.insert(n.clone(), parse(json)?),
             Doc::Song(n) => self.songs.entry(n.clone()).or_default().main = parse(json)?,
             Doc::Scene(s, n) => {
                 let t: Timeline = parse(json)?;
@@ -168,8 +164,6 @@ impl Project {
         match doc {
             Doc::Meta => false,
             Doc::Preset(n) => self.presets.remove(n).is_some(),
-            Doc::AudioPlayer(n) => self.audio_players.remove(n).is_some(),
-            Doc::MidiPlayer(n) => self.midi_players.remove(n).is_some(),
             Doc::Song(n) => self.songs.remove(n).is_some(),
             Doc::Scene(s, n) => self.songs.get_mut(s).is_some_and(|song| song.scenes.remove(n).is_some()),
             Doc::Setlist(n) => self.setlists.remove(n).is_some(),
@@ -185,15 +179,19 @@ impl Project {
         let mut p = Project { root: root.to_path_buf(), ..Default::default() };
         let mut errors = Vec::new();
         let mut files = json_files(root);
-        // Songs before their scenes.
-        files.sort_by_key(|rel| (rel.ends_with(SCENE_EXT), rel.clone()));
+        // Patches first, and songs before their scenes.
+        files.sort_by_key(|rel| (rel.starts_with("songs/"), rel.ends_with(SCENE_EXT), rel.clone()));
+        let mut players = crate::migrate::Players::read(root, &mut errors);
         for rel in files {
             let Some(doc) = Doc::parse(&rel) else { continue };
             if let Doc::Scene(s, _) = &doc {
                 p.songs.entry(s.clone()).or_default();
             }
-            let result = fs::read_to_string(root.join(&rel)).map_err(|e| e.to_string()).and_then(|j| p.write(&doc, &j));
-            if let Err(e) = result {
+            let mut text = fs::read_to_string(root.join(&rel)).map_err(|e| e.to_string());
+            if matches!(doc, Doc::Song(_) | Doc::Scene(..)) {
+                text = text.map(|j| players.fix(&j, &mut p.presets));
+            }
+            if let Err(e) = text.and_then(|j| p.write(&doc, &j)) {
                 errors.push((rel, e));
             }
         }
@@ -225,6 +223,7 @@ impl Project {
                 changed.push(rel);
             }
         }
+        crate::migrate::remove_players(&self.root, keep);
         Ok(changed)
     }
 
@@ -270,23 +269,25 @@ pub fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
+/// Names of the JSON files in `dir`.
+pub(crate) fn list(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".json"))
+        .collect()
+}
+
 /// Project-relative paths of the JSON files where documents live.
 fn json_files(root: &Path) -> Vec<String> {
     let mut out = Vec::new();
-    let list = |dir: &Path| -> Vec<String> {
-        fs::read_dir(dir)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .filter(|e| e.path().is_file())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .filter(|n| n.ends_with(".json"))
-            .collect()
-    };
     if root.join("project.json").is_file() {
         out.push("project.json".to_string());
     }
-    for dir in ["presets", "audio-players", "midi-players", "setlists", "surfaces"] {
+    for dir in ["presets", "setlists", "surfaces"] {
         out.extend(list(&root.join(dir)).into_iter().map(|f| format!("{dir}/{f}")));
     }
     for song in fs::read_dir(root.join("songs")).into_iter().flatten().flatten() {
@@ -327,12 +328,8 @@ mod tests {
         preset.chain.push(Slot::device("piano", "stage_piano"));
         p.presets.insert("Piano".into(), preset);
         let mut song = Song::default();
-        song.main.blocks.push(Block {
-            row: 0,
-            at: 0.0,
-            len: 0.0,
-            kind: BlockKind::Preset(PresetBlock { name: "Piano".into(), ..Default::default() }),
-        });
+        let change = BlockKind::Preset(PresetBlock { name: "Piano".into(), ..Default::default() });
+        song.main.blocks.push(Block::new(0, 0.0, 0.0, change));
         song.scenes.insert("VERSE".into(), Timeline::default());
         p.songs.insert("Ballad".into(), song);
         p.save(&BTreeSet::new()).unwrap();

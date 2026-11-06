@@ -1,6 +1,6 @@
 [package]
 name = "backline-model"
-description = "The project document: presets, players, songs, scenes, setlists, surfaces, settings, and their files"
+description = "The project document: presets, songs, scenes, setlists, surfaces, settings, and their files"
 version.workspace = true
 edition.workspace = true
 

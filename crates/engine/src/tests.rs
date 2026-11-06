@@ -2,7 +2,7 @@
 
 use super::*;
 use crate::chain::Chain;
-use backline_model::{Curve, TempoMap};
+use backline_model::{Curve, Fade, TempoMap, Warp, WarpMode};
 use std::sync::mpsc::Receiver;
 
 struct Harness {
@@ -75,7 +75,7 @@ fn midi_thru() -> Box<Instance> {
 
 /// A preset block at `at` that plays `inst` from `bus` to outputs 1+2.
 fn preset_item(at: f64, bus: usize, inst: usize) -> Item {
-    Item { at, len: 0.0, kind: ItemKind::Preset { bus, channel: None, inst, route: Route::audio([0, 1]) } }
+    Item { at, len: 0.0, skip: 0.0, kind: ItemKind::Preset { bus, channel: None, inst, route: Route::audio([0, 1]) } }
 }
 
 /// Plays a song of `items` from the start (stopped).
@@ -171,7 +171,8 @@ fn looped_midi_clips_repeat() {
     let mut h = harness();
     h.tx.send(Msg::Instance(0, Some(midi_thru()))).unwrap();
     let clip = Arc::new(MidiClip { events: vec![(0.0, [0x90, 36, 100]), (0.5, [0x80, 36, 0])], beats: 0.5 });
-    let item = Item { at: 0.0, len: 4.0, kind: ItemKind::Midi { clip, inst: 0, transpose: 12, loop_len: Some(1.0) } };
+    let kind = ItemKind::Midi { clip, inst: 0, transpose: 12, loop_len: Some(1.0), offset: 0.0 };
+    let item = Item { at: 0.0, len: 4.0, skip: 0.0, kind };
     h.tx.send(Msg::Song(Some(Box::new(SongRt { tempo: TempoMap::default(), items: vec![item], len: 4.0 })))).unwrap();
     h.tx.send(Msg::Play).unwrap();
     for _ in 0..(96_000 / 512 + 2) {
@@ -257,8 +258,12 @@ fn preset_blocks_route_their_preset() {
     h.p.configure(48_000.0, 4, None);
     h.tx.send(Msg::Instance(0, Some(piano()))).unwrap();
     h.tx.send(Msg::Instance(1, Some(midi_thru()))).unwrap();
-    let item =
-        |at: f64, inst, route| Item { at, len: 0.0, kind: ItemKind::Preset { bus: 0, channel: None, inst, route } };
+    let item = |at: f64, inst, route| Item {
+        at,
+        len: 0.0,
+        skip: 0.0,
+        kind: ItemKind::Preset { bus: 0, channel: None, inst, route },
+    };
     let items = vec![item(0.0, 0, Route::audio([2, 3])), item(4.0, 1, Route::midi(5))];
     h.tx.send(Msg::Song(Some(Box::new(SongRt { tempo: TempoMap::default(), items, len: 8.0 })))).unwrap();
     h.tx.send(Msg::Seek(0.0)).unwrap();
@@ -277,4 +282,153 @@ fn preset_blocks_route_their_preset() {
     h.midi_in.send((0, [0x90, 62, 100])).unwrap();
     render(&mut h, 64);
     assert!(h.midi_out.try_iter().any(|m| m == (5, [0x90, 62, 100])));
+}
+
+/// A clip of `secs` seconds of a rising ramp: every moment of the file has its own value.
+fn ramp(secs: f64) -> Arc<AudioClip> {
+    let n = (secs * 48_000.0) as usize;
+    let c: Vec<f32> = (0..n).map(|i| i as f32 / n as f32 * 0.9).collect();
+    Arc::new(AudioClip { sample_rate: 48_000.0, channels: vec![c.clone(), c] })
+}
+
+fn audio(clip: Arc<AudioClip>) -> AudioRt {
+    AudioRt {
+        clip,
+        inst: 0,
+        gain: 1.0,
+        looped: false,
+        reverse: false,
+        offset: 0.0,
+        speed: 1.0,
+        fade_in: Fade::default(),
+        fade_out: Fade::default(),
+        warp: None,
+    }
+}
+
+/// An instance that passes audio straight through.
+fn bare() -> Box<Instance> {
+    Box::new(Instance::new(Chain::default(), false, false, Route::audio([0, 1]), Arc::default()))
+}
+
+/// Plays `rt` for 2 beats (1 s at 120 bpm) from the start: the left channel.
+fn played(rt: AudioRt) -> Vec<f32> {
+    let mut h = harness();
+    h.tx.send(Msg::Instance(0, Some(bare()))).unwrap();
+    song(&mut h, vec![Item { at: 0.0, len: 2.0, skip: 0.0, kind: ItemKind::Audio(Box::new(rt)) }]);
+    h.tx.send(Msg::Play).unwrap();
+    let mut buf = vec![0.0f32; 48_000 * 2];
+    h.p.render(&mut buf, 2);
+    buf.chunks(2).map(|f| f[0]).collect()
+}
+
+#[test]
+fn clips_start_at_their_offset_and_declick_their_ends() {
+    let out = played(AudioRt { offset: 0.5, ..audio(ramp(2.0)) });
+    let at = |i: usize| out.get(i).copied().unwrap();
+    assert_eq!(at(0), 0.0, "a clip starts from silence");
+    assert!((at(24_000) - 0.9 * 0.5).abs() < 1e-3, "{}", at(24_000));
+    assert!(at(47_999) < at(47_000) * 0.1, "and ends in silence");
+}
+
+#[test]
+fn reverse_reads_from_the_end() {
+    let out = played(AudioRt { reverse: true, ..audio(ramp(1.0)) });
+    assert!((out.get(12_000).unwrap() - 0.9 * 0.75).abs() < 1e-3);
+}
+
+#[test]
+fn fades_shape_the_ends() {
+    let out = played(AudioRt {
+        fade_in: Fade { len: 1.0, bend: 0.0 },
+        ..audio(Arc::new(AudioClip { sample_rate: 48_000.0, channels: vec![vec![0.5; 96_000]; 2] }))
+    });
+    assert!((out.get(12_000).unwrap() - 0.25).abs() < 1e-3, "half way through the fade");
+    assert!((out.get(30_000).unwrap() - 0.5).abs() < 1e-3, "past it");
+}
+
+#[test]
+fn warp_at_the_files_own_tempo_changes_nothing() {
+    let warp = |mode| Warp { on: true, mode, bpm: 120.0, markers: Vec::new() };
+    let plain = played(audio(ramp(2.0)));
+    for mode in [WarpMode::Beats, WarpMode::Tones, WarpMode::Complex, WarpMode::Repitch] {
+        let out = played(AudioRt { warp: Some(warp(mode)), ..audio(ramp(2.0)) });
+        let worst = plain.iter().zip(&out).skip(1000).take(45_000).fold(0.0f32, |m, (a, b)| m.max((a - b).abs()));
+        assert!(worst < 1e-3, "{mode:?}: {worst}");
+    }
+}
+
+#[test]
+fn warp_follows_the_song() {
+    // The file is at 60 bpm, the song at 120: one second of song plays two of the file.
+    let warp = |mode| Warp { on: true, mode, bpm: 60.0, markers: Vec::new() };
+    for mode in [WarpMode::Complex, WarpMode::Repitch] {
+        let out = played(AudioRt { warp: Some(warp(mode)), ..audio(ramp(4.0)) });
+        assert!((out.get(24_000).unwrap() - 0.9 * 0.25).abs() < 0.03, "{mode:?}: {}", out.get(24_000).unwrap());
+    }
+}
+
+#[test]
+fn a_loop_region_repeats() {
+    let mut h = harness();
+    song(&mut h, Vec::new());
+    h.tx.send(Msg::Loop(Some((1.0, 2.0)))).unwrap();
+    h.tx.send(Msg::Seek(1.0)).unwrap();
+    h.tx.send(Msg::Play).unwrap();
+    let mut top = 0.0f64;
+    for _ in 0..200 {
+        render(&mut h, 512);
+        top = top.max(h.shared.beat());
+    }
+    assert!(top < 2.0 && h.shared.playing.load(Ordering::Relaxed), "{top}");
+    h.tx.send(Msg::Loop(None)).unwrap();
+    for _ in 0..200 {
+        render(&mut h, 512);
+    }
+    assert!(h.shared.beat() > 2.0);
+}
+
+#[test]
+fn midi_clips_start_inside_at_their_offset() {
+    let mut h = harness();
+    h.tx.send(Msg::Instance(0, Some(midi_thru()))).unwrap();
+    let events = vec![(0.0, [0x90, 60, 100]), (1.0, [0x90, 62, 100]), (3.0, [0x90, 64, 100])];
+    let clip = Arc::new(MidiClip { events, beats: 4.0 });
+    let kind = ItemKind::Midi { clip, inst: 0, transpose: 0, loop_len: None, offset: 1.0 };
+    song(&mut h, vec![Item { at: 0.0, len: 2.0, skip: 0.0, kind }]);
+    h.tx.send(Msg::Play).unwrap();
+    for _ in 0..200 {
+        render(&mut h, 512);
+    }
+    let notes: Vec<u8> = h.midi_out.try_iter().filter(|m| m.1[0] & 0xF0 == 0x90).map(|m| m.1[1]).collect();
+    assert_eq!(notes, [62]);
+}
+
+#[test]
+fn clips_play_through_their_patch_to_their_output() {
+    let mut p = backline_model::Project::new("/tmp".into());
+    p.presets.insert("Kit".into(), Preset { chain: vec![Slot::device("k", "kit808")], ..Default::default() });
+    let mut song = backline_model::Song::default();
+    let clip = backline_model::MidiBlock { patch: Some("Kit".into()), ..Default::default() };
+    song.main.blocks.push(backline_model::Block::new(0, 0.0, 4.0, BlockKind::Midi(clip)));
+    p.songs.insert("S".into(), song);
+    let settings = Settings::default();
+    let mut e = Engine::offline(&settings);
+    e.sync(&p, &settings, Some(("S", None)));
+    assert!(e.instance(&clip_key(true, Some("Kit"), backline_model::MASTER)).is_some());
+    assert!(e.errors().get("song").is_none_or(|x| !x.contains("Kit")), "{:?}", e.errors());
+}
+
+#[test]
+fn a_clip_listened_to_plays_out_of_master_and_ends() {
+    let mut h = harness();
+    let clip = ramp(0.1);
+    h.tx.send(Msg::Listen(Some(Box::new(Listening::new(clip, Route::audio([0, 1])))))).unwrap();
+    assert!(render(&mut h, 2048) > 0.01);
+    assert!(h.shared.listening());
+    for _ in 0..4 {
+        render(&mut h, 2048);
+    }
+    assert!(!h.shared.listening(), "it ends with the file");
+    assert_eq!(render(&mut h, 512), 0.0);
 }

@@ -1,6 +1,8 @@
 //! Renders pages of the demo project offscreen, for looking at the UI without a window.
 //!
 //! `cargo run -p backline-ui --example shot -- OUT_DIR [page[:song[:scene[:block]]] ...]`
+//!
+//! `SHOT_SIZE=1194x834` sets the window, `SHOT_TOUCH=1` lays out for touch.
 
 use backline_app::{App, Page};
 use backline_engine::Engine;
@@ -28,20 +30,25 @@ fn main() -> Result<(), String> {
                 a.ui.preset = parts.get(1).map(|s| s.to_string()).or(a.ui.preset.clone());
                 a.ui.device = parts.get(2).map(|s| s.to_string());
             }
+            a.ui.open = None;
             if page == Page::Songs || page == Page::Stage {
                 if let Some(song) = parts.get(1) {
+                    a.ui.open = Some(song.to_string());
                     a.cue(Some(song), parts.get(2).filter(|s| !s.is_empty()).copied());
                 }
-                a.ui.block = parts.get(3).and_then(|b| b.parse().ok());
+                a.ui.blocks =
+                    parts.get(3).map(|b| b.split(',').filter_map(|b| b.parse().ok()).collect()).unwrap_or_default();
             }
             a.sync();
         }
-        let mut shell = backline_ui::Shell::new(Arc::clone(&app), backline_ui::Services::default());
-        let mut harness = egui_kittest::Harness::builder()
-            .with_size([1400.0, 900.0])
-            .with_accessibility_check(false)
-            .wgpu()
-            .build_ui(|ui| {
+        let touch = std::env::var_os("SHOT_TOUCH").is_some();
+        let services = backline_ui::Services { touch, ..Default::default() };
+        let mut shell = backline_ui::Shell::new(Arc::clone(&app), services);
+        let size = std::env::var("SHOT_SIZE").unwrap_or_else(|_| "1440x960".into());
+        let (w, h) = size.split_once('x').ok_or("SHOT_SIZE is WxH")?;
+        let size = [w.parse::<f32>().map_err(|e| e.to_string())?, h.parse::<f32>().map_err(|e| e.to_string())?];
+        let mut harness =
+            egui_kittest::Harness::builder().with_size(size).with_accessibility_check(false).wgpu().build_ui(|ui| {
                 backline_ui::install(ui.ctx());
                 shell.ui(ui);
             });

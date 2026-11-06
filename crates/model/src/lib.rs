@@ -2,6 +2,8 @@
 //! crate maps the folder to Rust types and back (see `docs/project-format.md`).
 
 pub mod brand;
+mod edit;
+mod migrate;
 mod preset;
 mod project;
 mod settings;
@@ -9,14 +11,13 @@ mod song;
 mod surface;
 
 pub use preset::{
-    AudioPlayer, Control, Curve, Layer, MidiPlayer, Preset, Slot, SlotKind, Target, find_mut, parent_mut, path_to,
-    walk, walk_mut,
+    Control, Curve, Layer, Preset, Slot, SlotKind, Target, find_mut, parent_mut, path_to, walk, walk_mut,
 };
-pub use project::{Doc, Meta, Project, Setlist, write_atomic};
+pub use project::{Doc, Meta, Note, Project, Setlist, write_atomic};
 pub use settings::{AudioBus, AudioSettings, Controller, MidiBus, MidiCtl, MidiOut, MidiSource, Settings};
 pub use song::{
-    AudioBlock, Block, BlockKind, Flat, MidiBlock, PresetBlock, Song, TempoBlock, TempoMap, TempoPoint, Timeline,
-    bar_len, flatten,
+    AudioBlock, Block, BlockKind, BlockRef, Fade, Flat, MidiBlock, Overlap, PresetBlock, Song, TempoBlock, TempoMap,
+    TempoPoint, TempoUse, Timeline, Warp, WarpMarker, WarpMode, bar_len, flatten,
 };
 pub use surface::{Element, ElementKind, Surface, builtin_surfaces};
 
@@ -24,8 +25,6 @@ pub use surface::{Element, ElementKind, Surface, builtin_surfaces};
 pub const ALL_INPUTS: &str = "All";
 /// Default audio output bus.
 pub const MASTER: &str = "Master";
-/// Default player and surface name.
-pub const DEFAULT: &str = "Default";
 /// Default surface for preset controls.
 pub const GENERIC_SURFACE: &str = "Generic";
 

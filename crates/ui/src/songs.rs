@@ -1,22 +1,15 @@
-//! Songs: the timeline of blocks (patch changes, clips, tempo, scenes) and the song's scenes.
-//! Clips and scenes take time, so they have length; patch changes and tempo points happen at an
-//! instant, so they are flags on a pole. The selected block's editor is in `blocks.rs`.
+//! Songs: the page, its transport and scene tabs. The timeline is in `timeline.rs`, the selected
+//! block's editor in `blocks.rs`.
 
+use crate::actions::{self, Cmd};
 use crate::icons::{self, Icon};
+use crate::menus::{self, Menu, Row, item};
+use crate::timeline::{self, Pane};
 use crate::widgets::{self, Look};
-use crate::{Drag, Services, View, blocks, browser, theme};
+use crate::{Drag, Services, View, blocks, browser, playing, theme};
 use backline_app::App;
-use backline_model::{
-    AudioBlock, Block, BlockKind, MidiBlock, PresetBlock, Song, TempoBlock, TempoMap, TempoPoint, Timeline, bar_len,
-    flatten, unique_name,
-};
-use egui::{
-    Align, Align2, Frame, Key, Layout, Margin, Painter, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Ui, Vec2, pos2,
-    vec2,
-};
-
-const RULER: f32 = 28.0;
-const LABELS: f32 = 72.0;
+use backline_model::{Block, BlockKind, MidiBlock, PresetBlock, Song, TempoMap, Timeline, flatten, unique_name};
+use egui::{Align, Align2, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 /// Where Play starts on the editing pages.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -28,16 +21,6 @@ pub(crate) enum PlayFrom {
     /// Where the timeline was last clicked.
     #[default]
     LastStart,
-}
-
-/// A block being moved or resized.
-pub(crate) struct BlockDrag {
-    index: usize,
-    at: f64,
-    len: f64,
-    resize: bool,
-    /// Where the pointer was pressed.
-    origin: Pos2,
 }
 
 /// Tempo map of what the transport plays.
@@ -70,244 +53,385 @@ pub(crate) fn first_patch(song: &Song) -> Option<String> {
         .map(|x| x.1)
 }
 
-/// A new song (a tempo and nothing else), opened with its name ready to type.
+/// A new song, opened with its name ready to type.
 pub(crate) fn new_song(app: &mut App, ctx: &egui::Context) {
-    let name = unique_name("New song", |n| app.project.songs.contains_key(n));
-    let main = Timeline {
-        blocks: vec![Block { row: 0, at: 0.0, len: 0.0, kind: BlockKind::Tempo(TempoBlock::default()) }],
-        ..Default::default()
-    };
-    app.project.songs.insert(name.clone(), Song { main, ..Default::default() });
-    app.commit("New song");
-    app.cue(Some(&name), None);
+    let name = app.new_song();
     app.set_page(backline_app::Page::Songs);
     widgets::start_rename(ctx, "song", &name);
 }
 
 pub fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
-    browser::show(ui, app, v, services, browser::Footer::Hint("Drag a clip, patch or scene onto the timeline."));
-    let Some(song) = app.ui.song.clone().filter(|s| app.project.songs.contains_key(s)) else {
-        ui.add_space(80.0);
-        ui.vertical_centered(|ui| {
-            ui.label(theme::tw("No songs yet", 22.0, 700.0, 92.0));
-            widgets::hint(ui, "A song is a timeline: patch changes, backing tracks, MIDI clips and scenes.");
-            ui.add_space(8.0);
-            if widgets::primary(ui, Some(Icon::Plus), "New song").clicked() {
-                new_song(app, ui.ctx());
-            }
-        });
+    browser::show(ui, app, v, services, browser::Footer::Preview);
+    let open = app.ui.open.clone().filter(|s| app.project.songs.contains_key(s));
+    if open.is_none() && app.ui.open.is_some() {
+        app.close_song();
+    }
+    drop_song(ui, app, v);
+    let Some(song) = open else {
+        blank(ui, app);
         return;
     };
     if app.ui.scene.as_ref().is_some_and(|s| !app.project.songs.get(&song).is_some_and(|x| x.scenes.contains_key(s))) {
         app.ui.scene = None;
     }
+    actions::keys(ui.ctx(), app, v, services);
     ui.spacing_mut().item_spacing.y = 12.0;
-    match app.ui.scene.clone() {
-        None => header(ui, app, &song),
-        Some(scene) => scene_header(ui, app, &song, &scene),
+    header(ui, app, v, &song);
+    let room = ui.available_height();
+    let lanes = rows_shown(app, v);
+    let wanted = 52.0 + 40.0 + lanes + 2.0;
+    let least = 52.0 + 40.0 + if v.fit.touch { 84.0 } else { 72.0 } + 2.0;
+    let editor = if v.fit.touch { 218.0 } else { 130.0 };
+    let height =
+        if v.tl.editor_hidden { room } else { v.tl.height.unwrap_or(wanted).clamp(least, (room - editor).max(least)) };
+    timeline_panel(ui, app, v, services, &song, height);
+    if !v.tl.editor_hidden {
+        split(ui, v, height);
+        blocks::editor(ui, app, v, services, &song);
     }
-    timeline_panel(ui, app, v, &song);
-    blocks::editor(ui, app, v, &song);
 }
 
-fn header(ui: &mut Ui, app: &mut App, song: &str) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(44.0);
-        ui.spacing_mut().item_spacing.x = 24.0;
-        if widgets::renaming(ui.ctx(), "song") {
-            if let Some(new) = widgets::editable_title(ui, "song", song, 22.0) {
-                app.message = app.rename_song(song, &new).err();
+/// The empty page: nothing is picked for you.
+fn blank(ui: &mut Ui, app: &mut App) {
+    let none = app.project.songs.is_empty();
+    ui.with_layout(Layout::top_down(Align::Center), |ui| {
+        ui.add_space((ui.available_height() / 2.0 - 110.0).max(40.0));
+        ui.spacing_mut().item_spacing.y = 16.0;
+        let sig = theme::TEMPO;
+        widgets::tile(ui, Icon::Song, sig.tile, sig.text, 40.0);
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(theme::tw(if none { "No songs yet" } else { "No song open" }, 20.0, 700.0, 92.0));
+            if !none {
+                ui.horizontal(|ui| {
+                    let g = theme::galley(ui.painter(), "Pick one in Files", 13.0, 400.0, 300.0);
+                    let width = g.size().x + 22.0;
+                    ui.add_space((ui.available_width() - width) / 2.0);
+                    let (r, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
+                    let p = ui.painter();
+                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, theme::TEXT2);
+                    let arrow = Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), Vec2::splat(16.0));
+                    icons::paint(p, arrow, Icon::Arrow, theme::TEXT2);
+                });
             }
-        } else {
-            song_picker(ui, app, song);
+        });
+        if widgets::button(ui, Look::Secondary, Some(Icon::Plus), "New song", 36.0).clicked() {
+            new_song(app, ui.ctx());
         }
-        if let Some(s) = app.project.songs.get(song) {
-            let tempo = s.tempo_map(None).unwrap_or_default();
-            let sig = tempo.sig_at(0.0);
-            let secs = tempo.seconds_at(s.len(None));
-            for (label, value) in [
-                ("Tempo", format!("{:.0} bpm", tempo.bpm_at(0.0))),
-                ("Time", format!("{}/{}", sig[0], sig[1])),
-                ("Length", widgets::clock(secs)),
-            ] {
-                ui.label(theme::job(&[
-                    (format!("{label}  "), 12.5, 400.0, theme::TEXT3),
-                    (value, 14.0, 600.0, theme::TEXT),
-                ]));
-            }
+    });
+}
+
+/// A song dropped on the page opens; one from another folder is copied in first.
+fn drop_song(ui: &Ui, app: &mut App, v: &mut View) {
+    if !ui.input(|i| i.pointer.any_released()) || !ui.rect_contains_pointer(ui.max_rect()) {
+        return;
+    }
+    let is_song = egui::DragAndDrop::payload::<Drag>(ui.ctx())
+        .is_some_and(|d| matches!(*d, Drag::Song(_) | Drag::FolderSong(..)));
+    if !is_song {
+        return;
+    }
+    match egui::DragAndDrop::take_payload::<Drag>(ui.ctx()).as_deref() {
+        Some(Drag::Song(n)) => actions::files(ui.ctx(), app, v, Cmd::OpenSong(n.clone())),
+        Some(Drag::FolderSong(dir, n)) => {
+            actions::files(ui.ctx(), app, v, Cmd::ImportSong(dir.clone(), n.clone()));
+        }
+        _ => {}
+    }
+}
+
+/// Lanes' height for the timeline as it stands.
+fn rows_shown(app: &App, v: &View) -> f32 {
+    let rows = actions::timeline(app).map_or(4, |t| t.blocks.iter().map(|b| b.row + 2).max().unwrap_or(1).max(t.rows));
+    let lane = if v.fit.touch { 84.0 } else { 72.0 };
+    rows.clamp(1, 8) as f32 * lane
+}
+
+/// The handle between the timeline and the editor.
+fn split(ui: &mut Ui, v: &mut View, height: f32) {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 4.0), Sense::drag());
+    let hit = ui.interact(r.expand2(vec2(0.0, 6.0)), resp.id.with("hit"), Sense::drag());
+    if hit.dragged() {
+        v.tl.height = Some(height + hit.drag_delta().y);
+    }
+    if hit.hovered() || hit.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
+        ui.painter().rect_filled(r.shrink2(vec2(r.width() / 2.0 - 20.0, 1.0)), 1.0, theme::DASH_STRONG);
+    }
+    ui.add_space(-8.0);
+}
+
+/// The transport: back to start, play, stop, loop. Its buttons grow on touch.
+fn transport(ui: &mut Ui, app: &mut App, v: &mut View) {
+    let size = if v.fit.touch { 44.0 } else { 36.0 };
+    ui.spacing_mut().item_spacing.x = 2.0;
+    if widgets::icon_button_sized(ui, Icon::Start, "Back to start", size, theme::TEXT2).clicked() {
+        app.engine.seek(0.0);
+        v.start = 0.0;
+    }
+    let (icon, tip) = if playing(app) { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
+    if widgets::icon_button_sized(ui, icon, tip, size, theme::TEXT).clicked() {
+        crate::toggle_play(app, v);
+    }
+    if widgets::icon_button_sized(ui, Icon::Stop, "Stop", size, theme::TEXT2).clicked() {
+        app.engine.stop();
+        app.engine.seek(0.0);
+    }
+    let color = if app.ui.looping { theme::ACCENT } else { theme::TEXT2 };
+    if widgets::icon_button_sized(ui, Icon::Loop, "Loop", size, color).clicked() {
+        app.ui.looping = !app.ui.looping;
+        app.apply_loop();
+    }
+}
+
+/// Bar, time / length, tempo and meter at the playhead. Read-only: tempo lives on tempo changes.
+/// `short`: the bar alone.
+fn readout(ui: &mut Ui, app: &App, height: f32, short: bool) {
+    let sh = app.engine.shared();
+    let map = tempo_map(app);
+    let beat = sh.beat();
+    let (bar, b) = map.bar_beat(beat);
+    let sig = sh.sig();
+    let len =
+        app.ui.song.as_ref().and_then(|s| app.project.songs.get(s)).map_or(0.0, |s| s.len(app.ui.scene.as_deref()));
+    let mut parts: Vec<(&str, String, String)> = vec![
+        ("Bar", format!("{bar}.{}", b.floor() as i64), String::new()),
+        ("", widgets::clock(map.seconds_at(beat)), format!("/ {}", widgets::clock(map.seconds_at(len)))),
+        ("", format!("{:.0}", sh.bpm()), "bpm".into()),
+        ("", format!("{}/{}", sig[0], sig[1]), String::new()),
+    ];
+    if short {
+        parts.truncate(1);
+    }
+    let p = ui.painter().clone();
+    let widths: Vec<f32> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, (pre, value, post))| {
+            let pre = if pre.is_empty() { 0.0 } else { theme::galley(&p, pre, 12.0, 400.0, 99.0).size().x + 5.0 };
+            let post = if post.is_empty() { 0.0 } else { theme::galley(&p, post, 12.0, 400.0, 99.0).size().x + 5.0 };
+            let min = if i == 0 { 34.0 } else { 0.0 };
+            pre + theme::galley(&p, value, 17.0, 600.0, 99.0).size().x.max(min) + post + 26.0
+        })
+        .collect();
+    let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), height), Sense::hover());
+    p.rect_filled(rect, 9.0, theme::FIELD);
+    let mut x = rect.left();
+    let y = rect.center().y;
+    for (i, ((pre, value, post), w)) in parts.iter().zip(&widths).enumerate() {
+        if i > 0 {
+            p.line_segment([pos2(x, y - 10.0), pos2(x, y + 10.0)], Stroke::new(1.0, theme::EDGE));
+        }
+        let mut cx = x + 13.0;
+        if !pre.is_empty() {
+            cx = theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, pre, 12.0, 400.0, theme::TEXT3).right() + 5.0;
+        }
+        cx = theme::text(&p, pos2(cx, y), Align2::LEFT_CENTER, value, 17.0, 600.0, theme::TEXT).right() + 5.0;
+        if !post.is_empty() {
+            theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, post, 12.0, 400.0, theme::TEXT3);
+        }
+        x += w;
+    }
+}
+
+/// The song's title (double-click renames it), the transport, and what else the song can do. On
+/// a phone the transport takes a row of its own.
+fn header(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
+    let tall = if v.fit.touch { 48.0 } else { 44.0 };
+    let phone = ui.available_width() < 640.0;
+    let height = if v.fit.touch { 44.0 } else { 36.0 };
+    ui.horizontal(|ui| {
+        ui.set_min_height(tall);
+        ui.spacing_mut().item_spacing.x = 14.0;
+        title(ui, app, song);
+        if !phone {
+            ui.horizontal(|ui| transport(ui, app, v));
+            readout(ui, app, height, false);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let mut delete = false;
-            widgets::more(ui, "More song actions", |ui| {
-                if widgets::action(ui, Icon::Pencil, "Rename song").clicked() {
-                    widgets::start_rename(ui.ctx(), "song", song);
-                }
-                if widgets::danger(ui, Icon::Trash, "Delete song").clicked() {
-                    delete = true;
-                }
-            });
-            if widgets::secondary(ui, Some(Icon::Plus), "New song").clicked() {
-                new_song(app, ui.ctx());
+            let more = widgets::icon_button_sized(ui, Icon::More, "More for this song", height, theme::TEXT2);
+            if more.clicked() {
+                v.menu = Some(Menu::new(more.rect.left_bottom() + vec2(-190.0, 4.0), 230.0, song_rows(app, song)));
             }
-            if delete {
-                app.project.songs.remove(song);
-                app.commit("Delete song");
-                let next = app.project.songs.keys().next().cloned();
-                app.cue(next.as_deref(), None);
+            if v.fit.narrow && widgets::button(ui, Look::Secondary, Some(Icon::Folder), "Files", height).clicked() {
+                v.files_open = !v.files_open;
             }
         });
     });
-}
-
-/// The song's name; opens the list of songs.
-fn song_picker(ui: &mut Ui, app: &mut App, song: &str) {
-    let resp = widgets::title_button(ui, song, 22.0).on_hover_text("Switch song");
-    let names: Vec<String> = app.project.songs.keys().cloned().collect();
-    let mut cue = None;
-    let mut new = false;
-    egui::Popup::menu(&resp).width(260.0).show(|ui| {
-        for n in &names {
-            if widgets::item(ui, n == song, n).clicked() {
-                cue = Some(n.clone());
-            }
-        }
-        ui.separator();
-        new = widgets::action(ui, Icon::Plus, "New song").clicked();
-    });
-    if let Some(n) = cue {
-        app.cue(Some(&n), None);
-    }
-    if new {
-        new_song(app, ui.ctx());
-    }
-}
-
-fn scene_header(ui: &mut Ui, app: &mut App, song: &str, scene: &str) {
-    ui.horizontal(|ui| {
-        ui.set_min_height(44.0);
-        ui.spacing_mut().item_spacing.x = 14.0;
-        if widgets::button(ui, Look::Secondary, Some(Icon::Left), "Main scene", 34.0).clicked() {
-            app.cue(Some(song), None);
-        }
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let link = ui.add(egui::Label::new(theme::t(song, 15.0, 600.0).color(theme::TEXT2)).sense(Sense::click()));
-        if link.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-            app.cue(Some(song), None);
-        }
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-        icons::paint(ui.painter(), r, Icon::Right, theme::FAINT);
-        let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-        icons::paint(ui.painter(), r, Icon::Scene, theme::SCENE.color);
-        if let Some(new) = widgets::editable_title(ui, "scene", scene, 22.0) {
-            rename_scene(app, song, scene, &new);
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let mut delete = false;
-            widgets::more(ui, "More scene actions", |ui| {
-                if widgets::action(ui, Icon::Pencil, "Rename scene").clicked() {
-                    widgets::start_rename(ui.ctx(), "scene", scene);
-                }
-                delete = widgets::danger(ui, Icon::Trash, "Delete scene").clicked();
-            });
-            if delete {
-                if let Some(s) = app.project.songs.get_mut(song) {
-                    s.scenes.remove(scene);
-                    for t in std::iter::once(&mut s.main).chain(s.scenes.values_mut()) {
-                        t.blocks.retain(|b| b.kind != BlockKind::Scene(scene.to_string()));
-                    }
-                }
-                app.commit("Delete scene");
-                app.cue(Some(song), None);
-                return;
-            }
-            let text = scene_uses(app, song, scene);
-            let g = theme::galley(ui.painter(), &text, 13.0, 400.0, 520.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(g.size().x + 47.0, 32.0), Sense::hover());
-            let p = ui.painter();
-            p.rect_filled(rect, 8.0, theme::SCENE.tile);
-            let icon = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 7.5), Vec2::splat(15.0));
-            icons::paint(p, icon, Icon::Info, theme::SCENE.color);
-            p.galley(pos2(rect.left() + 35.0, rect.center().y - g.size().y / 2.0), g, theme::SCENE.text);
+    if phone {
+        ui.horizontal(|ui| {
+            transport(ui, app, v);
+            ui.add_space(6.0);
+            readout(ui, app, height, true);
         });
-    });
-}
-
-/// Where a scene plays in the song, in words.
-fn scene_uses(app: &App, song: &str, scene: &str) -> String {
-    let Some(s) = app.project.songs.get(song) else { return String::new() };
-    let tempo = s.tempo_map(None).unwrap_or_default();
-    let mut bars: Vec<String> = s
-        .main
-        .blocks
-        .iter()
-        .filter(|b| b.kind == BlockKind::Scene(scene.to_string()))
-        .map(|b| tempo.bar_beat(b.at).0.to_string())
-        .collect();
-    let nested =
-        s.scenes.iter().filter(|(_, t)| t.blocks.iter().any(|b| b.kind == BlockKind::Scene(scene.to_string())));
-    bars.extend(nested.map(|(n, _)| format!("inside {n}")));
-    match bars.len() {
-        0 => "Not in the song yet: drag it onto the main scene.".into(),
-        1 => format!("Used once, at bar {}.", bars.join("")),
-        2 => format!("Used twice, at bars {}. Edits here change both.", crate::list_names(&bars)),
-        n => format!("Used {n} times. Edits here change them all."),
     }
 }
 
-fn rename_scene(app: &mut App, song: &str, old: &str, new: &str) {
-    let Some(s) = app.project.songs.get_mut(song) else { return };
-    if s.scenes.contains_key(new) {
-        app.message = Some(format!("There is already a scene called {new}"));
+fn title(ui: &mut Ui, app: &mut App, song: &str) {
+    if widgets::renaming(ui.ctx(), "song") {
+        if let Some(new) = widgets::editable_title(ui, "song", song, 22.0) {
+            app.message = app.rename_song(song, &new).err();
+        }
         return;
     }
-    let Some(t) = s.scenes.remove(old) else { return };
-    s.scenes.insert(new.to_string(), t);
-    for t in std::iter::once(&mut s.main).chain(s.scenes.values_mut()) {
-        for b in &mut t.blocks {
-            if b.kind == BlockKind::Scene(old.to_string()) {
-                b.kind = BlockKind::Scene(new.to_string());
-            }
-        }
+    let r = ui.add(egui::Label::new(theme::tw(song, 24.0, 700.0, 92.0)).sense(Sense::click()).truncate());
+    if r.double_clicked() {
+        widgets::start_rename(ui.ctx(), "song", song);
     }
-    app.ui.scene = Some(new.to_string());
-    app.commit("Rename scene");
 }
 
-pub(crate) fn timeline_mut<'a>(app: &'a mut App, song: &str) -> Option<&'a mut Timeline> {
-    let scene = app.ui.scene.clone();
-    app.project.songs.get_mut(song)?.timeline_mut(scene.as_deref())
+fn song_rows(app: &App, song: &str) -> Vec<Row> {
+    let lists: Vec<Row> = app
+        .project
+        .setlists
+        .keys()
+        .map(|l| item(Icon::List, l, Cmd::ToSetlist(l.clone(), song.to_string())).row())
+        .collect();
+    let mut rows = vec![
+        item(Icon::Pencil, "Rename", Cmd::RenameSong(song.to_string())).row(),
+        item(Icon::Duplicate, "Duplicate", Cmd::DuplicateSong(song.to_string())).row(),
+    ];
+    if !lists.is_empty() {
+        rows.push(menus::sub(Icon::List, "Add to setlist", lists).row());
+    }
+    rows.push(item(Icon::Search, "Show in Files", Cmd::ShowSong(song.to_string())).row());
+    rows.push(item(Icon::Close, "Close song", Cmd::CloseSong).row());
+    rows.push(Row::Sep);
+    rows.push(item(Icon::Trash, "Delete", Cmd::DeleteSong(song.to_string())).danger().row());
+    rows
 }
 
-fn timeline_panel(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
+fn timeline_panel(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str, height: f32) {
     Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::EDGE)).corner_radius(14).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
-        Frame::new().inner_margin(Margin::symmetric(14, 10)).show(ui, |ui| toolbar(ui, app, v, song));
-        let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(line, 0.0, theme::EDGE);
-        lanes(ui, app, v, song);
+        let bar = tab_bar(ui, app, v, song);
+        timeline::show(ui, app, v, services, song, (height - bar - 2.0).max(60.0));
     });
 }
 
-/// A tab of the scene bar.
+/// Height of the tab bar.
+const TABS: f32 = 52.0;
+
+/// Scene tabs: they read as tabs of the timeline under them, the open one joined to it. Grid, zoom
+/// and what else concerns the timeline sit on the same strip.
+fn tab_bar(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) -> f32 {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TABS), Sense::hover());
+    let round = egui::CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 };
+    ui.painter().rect_filled(rect, round, theme::GROUND_DEEP);
+    let line_y = rect.bottom() - 0.5;
+    ui.painter().line_segment([pos2(rect.left(), line_y), pos2(rect.right(), line_y)], Stroke::new(1.0, theme::EDGE));
+    let inner = rect.shrink2(vec2(10.0, 0.0));
+    let tools_w = tools_width(ui, app, v);
+    let tools = Rect::from_min_max(pos2((inner.right() - tools_w).max(inner.left()), inner.top()), inner.max);
+    let tabs = Rect::from_min_max(pos2(inner.left(), rect.top() + 8.0), pos2(tools.left() - 8.0, rect.bottom()));
+    widgets::region(ui, tools, |ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.set_height(TABS);
+            bar_tools(ui, app, v);
+        });
+    });
+    widgets::region(ui, tabs, |ui| {
+        egui::ScrollArea::horizontal()
+            .id_salt("scene_tabs")
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.with_layout(Layout::left_to_right(Align::Max), |ui| {
+                    ui.set_height(tabs.height());
+                    scene_tabs(ui, app, v, song);
+                });
+            });
+    });
+    TABS
+}
+
+/// What the tools leave the tabs: the more scenes, the fewer tools.
+fn tools_width(ui: &Ui, app: &App, v: &View) -> f32 {
+    let w = ui.available_width();
+    let scenes = app.ui.open.as_ref().and_then(|s| app.project.songs.get(s)).map_or(0, |s| s.scenes.len());
+    let tabs = 150.0 + scenes as f32 * 100.0 + if app.ui.scene.is_some() { 140.0 } else { 0.0 };
+    if v.fit.touch { 150.0 } else { (w - tabs).clamp(40.0, 540.0) }
+}
+
+/// The timeline's controls, right to left.
+fn bar_tools(ui: &mut Ui, app: &mut App, v: &mut View) {
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let more = widgets::icon_button(ui, Icon::More, "More for this timeline");
+    if more.clicked() {
+        v.menu = Some(timeline::more_menu(app, more.rect.left_bottom() + vec2(-200.0, 4.0)));
+    }
+    if v.fit.touch {
+        let on = v.tl.select_mode;
+        let look = if on { Look::Raised } else { Look::Secondary };
+        if widgets::button(ui, look, None, "Select", 36.0).clicked() {
+            v.tl.select_mode = !on;
+        }
+        return;
+    }
+    if ui.available_width() > 110.0 {
+        if widgets::icon_button_sized(ui, Icon::Plus, "Zoom in", 28.0, theme::TEXT2).clicked() {
+            v.tl.zoom = (v.tl.zoom * 1.25).min(timeline::MAX_ZOOM);
+        }
+        if ui.available_width() > 450.0 {
+            let span = timeline::MAX_ZOOM / timeline::MIN_ZOOM;
+            let mut t = ((v.tl.zoom / timeline::MIN_ZOOM).ln() / span.ln()).clamp(0.0, 1.0);
+            if widgets::slider(ui, &mut t, 52.0).changed() {
+                v.tl.zoom = timeline::MIN_ZOOM * span.powf(t);
+            }
+        }
+        if widgets::icon_button_sized(ui, Icon::Minus, "Zoom out", 28.0, theme::TEXT2).clicked() {
+            v.tl.zoom = (v.tl.zoom / 1.25).max(timeline::MIN_ZOOM);
+        }
+    }
+    if ui.available_width() > 92.0 {
+        let snaps = [(-1.0, "Bar"), (1.0, "Beat"), (0.5, "1/2 beat"), (0.25, "1/4 beat"), (0.0, "Off")];
+        let options: Vec<(u8, String)> = snaps.iter().enumerate().map(|(i, s)| (i as u8, s.1.to_string())).collect();
+        let shown = if v.tl.snap_on { v.tl.snap } else { 0.0 };
+        let mut i = snaps.iter().position(|s| s.0 == shown).unwrap_or(1) as u8;
+        if widgets::choose(ui, "snap", &mut i, &options, 88.0) {
+            v.tl.snap = snaps.get(usize::from(i)).map_or(1.0, |s| s.0);
+            v.tl.snap_on = true;
+        }
+        if ui.available_width() > 120.0 {
+            widgets::label(ui, "Snap to");
+        }
+    }
+    if ui.available_width() > 104.0 {
+        let froms =
+            [(PlayFrom::Playhead, "Playhead"), (PlayFrom::Selection, "Selection"), (PlayFrom::LastStart, "Last start")];
+        let options: Vec<(PlayFrom, String)> = froms.iter().map(|(f, l)| (*f, l.to_string())).collect();
+        widgets::choose(ui, "play_from", &mut v.play_from, &options, 100.0);
+        if ui.available_width() > 60.0 {
+            widgets::label(ui, "Play from");
+        }
+    }
+}
+
+/// One tab: it sits on the strip, and the open one joins the timeline under it.
 fn tab(ui: &mut Ui, on: bool, icon: Option<Icon>, text: &str) -> egui::Response {
     let weight = if on { 650.0 } else { 600.0 };
     let g = theme::galley(ui.painter(), text, 13.0, weight, 200.0);
     let icon_w = if icon.is_some() { 21.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + icon_w + 22.0, 30.0), Sense::click());
+    let height = if widgets::touch(ui.ctx()) { 44.0 } else { 38.0 };
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + icon_w + 28.0, height), Sense::click());
     let p = ui.painter();
-    if on || resp.hovered() {
-        p.rect_filled(rect, 8.0, if on { theme::HOVER } else { theme::GHOST_HOVER });
+    let round = egui::CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
+    if on {
+        p.rect_filled(rect, round, theme::PANEL);
+        let edge = Stroke::new(1.0, theme::EDGE);
+        let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
+        p.line_segment([pos2(l + 0.5, t + 9.0), pos2(l + 0.5, b)], edge);
+        p.line_segment([pos2(r - 0.5, t + 9.0), pos2(r - 0.5, b)], edge);
+        p.line_segment([pos2(l + 9.0, t + 0.5), pos2(r - 9.0, t + 0.5)], edge);
+    } else if resp.hovered() {
+        p.rect_filled(rect.shrink2(vec2(2.0, 0.0)), round, theme::NAV_HOVER);
     }
-    let mut x = rect.left() + 11.0;
+    let mut x = rect.left() + 14.0;
     if let Some(icon) = icon {
-        icons::paint(
-            p,
-            Rect::from_min_size(pos2(x, rect.center().y - 7.0), Vec2::splat(14.0)),
-            icon,
-            theme::SCENE.color,
-        );
+        let r = Rect::from_min_size(pos2(x, rect.center().y - 7.0), Vec2::splat(14.0));
+        icons::paint(p, r, icon, theme::SCENE.color);
         x += icon_w;
     }
     let color = if on || resp.hovered() { theme::TEXT } else { theme::TEXT2 };
@@ -316,654 +440,131 @@ fn tab(ui: &mut Ui, on: bool, icon: Option<Icon>, text: &str) -> egui::Response 
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn toolbar(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
-    ui.horizontal(|ui| {
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            let mut add = None;
-            widgets::more(ui, "More timeline actions", |ui| {
-                if widgets::action(ui, Icon::Tempo, "Add a tempo change at the playhead").clicked() {
-                    add = Some(true);
-                }
-                if widgets::action(ui, Icon::Plus, "Add a row").clicked() {
-                    add = Some(false);
-                }
-            });
-            match add {
-                Some(true) => {
-                    let at = app.engine.shared().beat();
-                    let point = TempoPoint { bpm: app.engine.shared().bpm().round(), ..Default::default() };
-                    let row = timeline_mut(app, song)
-                        .and_then(|t| t.blocks.iter().find(|b| matches!(b.kind, BlockKind::Tempo(_))).map(|b| b.row))
-                        .unwrap_or(0);
-                    let kind = BlockKind::Tempo(TempoBlock { points: vec![point] });
-                    insert(app, song, Block { row, at, len: 0.0, kind }, &[]);
-                }
-                Some(false) => {
-                    if let Some(t) = timeline_mut(app, song) {
-                        t.rows += 1;
-                        app.commit("Add row");
-                    }
-                }
-                None => {}
-            }
-            ui.add_space(8.0);
-            if widgets::icon_button_sized(ui, Icon::Plus, "Zoom in", 28.0, theme::TEXT2).clicked() {
-                v.zoom = (v.zoom * 1.25).min(80.0);
-            }
-            let mut t = ((v.zoom / 3.0).ln() / (80.0f32 / 3.0).ln()).clamp(0.0, 1.0);
-            if widgets::slider(ui, &mut t, 64.0).changed() {
-                v.zoom = 3.0 * (80.0f32 / 3.0).powf(t);
-            }
-            if widgets::icon_button_sized(ui, Icon::Minus, "Zoom out", 28.0, theme::TEXT2).clicked() {
-                v.zoom = (v.zoom / 1.25).max(3.0);
-            }
-            ui.add_space(8.0);
-            let snaps = [(-1.0, "Bar"), (1.0, "Beat"), (0.5, "1/2 beat"), (0.25, "1/4 beat"), (0.0, "Off")];
-            let options: Vec<(u8, String)> =
-                snaps.iter().enumerate().map(|(i, s)| (i as u8, s.1.to_string())).collect();
-            let mut i = snaps.iter().position(|s| s.0 == v.snap).unwrap_or(1) as u8;
-            if widgets::choose(ui, "snap", &mut i, &options, 94.0) {
-                v.snap = snaps.get(usize::from(i)).map_or(1.0, |s| s.0);
-            }
-            widgets::label(ui, "Snap to");
-            ui.add_space(8.0);
-            let froms = [
-                (PlayFrom::Playhead, "Playhead"),
-                (PlayFrom::Selection, "Selection"),
-                (PlayFrom::LastStart, "Last start"),
-            ];
-            let options: Vec<(PlayFrom, String)> = froms.iter().map(|(f, l)| (*f, l.to_string())).collect();
-            widgets::choose(ui, "play_from", &mut v.play_from, &options, 102.0);
-            widgets::label(ui, "Play from");
-            ui.add_space(12.0);
-            // The scene tabs get what is left, and scroll when there are many.
-            egui::ScrollArea::horizontal()
-                .id_salt("scene_tabs")
-                .auto_shrink([false, true])
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .show(ui, |ui| {
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| scene_tabs(ui, app, song));
-                });
-        });
-    });
-}
-
-/// Main, then a tab per scene, then a new scene.
-fn scene_tabs(ui: &mut Ui, app: &mut App, song: &str) {
-    ui.spacing_mut().item_spacing.x = 4.0;
+/// Main, then a tab per scene, then a new scene; right-click a scene for what else it can do.
+fn scene_tabs(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
+    ui.spacing_mut().item_spacing.x = 2.0;
     if tab(ui, app.ui.scene.is_none(), None, "Main").clicked() {
         app.cue(Some(song), None);
     }
     let scenes: Vec<String> =
         app.project.songs.get(song).map(|s| s.scenes.keys().cloned().collect()).unwrap_or_default();
     for s in &scenes {
-        if tab(ui, app.ui.scene.as_ref() == Some(s), Some(Icon::Scene), s).clicked() {
+        if v.tl.rename_tab.as_deref() == Some(s) {
+            rename_tab(ui, app, v, s);
+            continue;
+        }
+        let r = tab(ui, app.ui.scene.as_ref() == Some(s), Some(Icon::Scene), s);
+        if r.double_clicked() {
+            v.tl.rename_tab = Some(s.clone());
+        } else if r.clicked() {
             app.cue(Some(song), Some(s));
         }
-    }
-    if widgets::icon_button_sized(ui, Icon::Plus, "New scene", 30.0, theme::TEXT2).clicked() {
-        let name = unique_name("Scene", |n| scenes.iter().any(|s| s == n));
-        if let Some(s) = app.project.songs.get_mut(song) {
-            s.scenes.insert(name.clone(), Timeline::default());
-        }
-        app.commit("New scene");
-        app.cue(Some(song), Some(&name));
-        widgets::start_rename(ui.ctx(), "scene", &name);
-    }
-}
-
-/// Adds `block`, checking scene cycles. `rows` moves the timeline's other blocks to make room.
-pub(crate) fn insert(app: &mut App, song: &str, block: Block, rows: &[u32]) {
-    if let (BlockKind::Scene(name), Some(s)) = (&block.kind, app.project.songs.get(song)) {
-        let inside = app.ui.scene.as_deref();
-        if inside == Some(name.as_str()) || inside.is_some_and(|cur| s.uses_scene(Some(name), cur)) {
-            app.message = Some(format!("{name} can't go inside itself"));
-            return;
+        if r.secondary_clicked()
+            && let Some(pos) = ui.ctx().pointer_interact_pos()
+        {
+            let rows = vec![
+                item(Icon::Open, "Open", Cmd::OpenScene(s.clone())).row(),
+                item(Icon::Pencil, "Rename", Cmd::RenameScene(s.clone())).row(),
+                item(Icon::Duplicate, "Duplicate", Cmd::DuplicateScene(s.clone())).row(),
+                actions::loop_scene_row(app, s),
+                Row::Sep,
+                item(Icon::Trash, "Delete", Cmd::DeleteScene(s.clone())).danger().row(),
+            ];
+            v.menu = Some(Menu::new(pos, 200.0, rows));
         }
     }
-    let Some(t) = timeline_mut(app, song) else { return };
-    for (b, row) in t.blocks.iter_mut().zip(rows) {
-        b.row = *row;
+    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+        if widgets::icon_button_sized(ui, Icon::Plus, "New scene", 30.0, theme::TEXT2).clicked() {
+            let name = unique_name("Scene", |n| scenes.iter().any(|s| s == n));
+            if let Some(s) = app.project.songs.get_mut(song) {
+                s.scenes.insert(name.clone(), Timeline::default());
+            }
+            app.commit("New scene");
+            app.cue(Some(song), Some(&name));
+            v.tl.rename_tab = Some(name);
+        }
+        if let Some(text) = scene_uses(app, song) {
+            widgets::chip(ui, &text, theme::HOVER, theme::TEXT2);
+        }
+    });
+}
+
+/// A scene's name as a field on its tab.
+fn rename_tab(ui: &mut Ui, app: &mut App, v: &mut View, old: &str) {
+    let id = egui::Id::unique(("rename_tab", old));
+    let started: bool = ui.data(|d| d.get_temp(id.with("on"))).unwrap_or(false);
+    let mut buf: String = ui.data(|d| d.get_temp(id)).unwrap_or_else(|| old.to_string());
+    let r = ui.add_sized(
+        [120.0, 30.0],
+        egui::TextEdit::singleline(&mut buf)
+            .id(id.with("field"))
+            .frame(
+                Frame::new()
+                    .fill(theme::FIELD)
+                    .stroke(Stroke::new(1.0, theme::ACCENT))
+                    .corner_radius(6)
+                    .inner_margin(Margin::symmetric(6, 4)),
+            )
+            .font(egui::FontId::proportional(13.0)),
+    );
+    if !started {
+        r.request_focus();
     }
-    t.rows = t.rows.max(block.row + 1);
-    t.blocks.push(Block { at: block.at.max(0.0), ..block });
-    let i = t.blocks.len() - 1;
-    app.ui.block = Some(i);
-    app.commit("Add block");
-}
-
-/// `beat` on the nearest line of `grid` (beats; negative: a bar; 0: off).
-fn snap(grid: f64, tempo: &TempoMap, beat: f64) -> f64 {
-    snap_by(grid, tempo, beat, f64::round)
-}
-
-/// `beat` on the line of `grid` at or before it.
-pub(crate) fn snap_down(grid: f64, tempo: &TempoMap, beat: f64) -> f64 {
-    snap_by(grid, tempo, beat, |x| (x + 1e-9).floor())
-}
-
-fn snap_by(grid: f64, tempo: &TempoMap, beat: f64, round: fn(f64) -> f64) -> f64 {
-    let grid = if grid < 0.0 { bar_len(tempo.sig_at(beat)) } else { grid };
-    if grid <= 0.0 { beat.max(0.0) } else { (round(beat / grid) * grid).max(0.0) }
-}
-
-/// "Bar 5", "Bar 5.3" or "Bar 5.3.2" (sixteenths), as fine as `grid`; with the time when off.
-fn position(tempo: &TempoMap, beat: f64, grid: f64) -> String {
-    let (bar, b) = tempo.bar_beat(beat + 1e-9);
-    let n = b.floor() as i64;
-    if grid < 0.0 {
-        format!("Bar {bar}")
-    } else if grid >= 1.0 {
-        format!("Bar {bar}.{n}")
-    } else if grid > 0.0 {
-        format!("Bar {bar}.{n}.{}", (b.fract() * 4.0 + 1e-6).floor() as i64 + 1)
-    } else {
-        format!("Bar {bar}.{n} · {}", widgets::clock(tempo.seconds_at(beat)))
+    let done = started && !r.has_focus();
+    if !done {
+        ui.data_mut(|d| {
+            d.insert_temp(id, buf);
+            d.insert_temp(id.with("on"), true);
+        });
+        return;
     }
+    ui.data_mut(|d| {
+        d.remove::<String>(id);
+        d.remove::<bool>(id.with("on"));
+    });
+    v.tl.rename_tab = None;
+    let new = buf.trim();
+    if new != old && !ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.message = actions::rename_scene(app, old, new).err();
+    }
+}
+
+/// Where the open scene plays in the song: "Used at bars 5 and 13".
+fn scene_uses(app: &App, song: &str) -> Option<String> {
+    let scene = app.ui.scene.as_ref()?;
+    let s = app.project.songs.get(song)?;
+    let tempo = s.tempo_map(None).unwrap_or_default();
+    let bars: Vec<String> = s.scene_starts(scene).iter().map(|b| tempo.bar_beat(*b).0.to_string()).collect();
+    Some(match bars.as_slice() {
+        [] => "Not in the song yet".into(),
+        [one] => format!("Used at bar {one}"),
+        many => format!("Used at bars {}", crate::list_names(many)),
+    })
 }
 
 pub(crate) fn stem(file: &str) -> String {
     std::path::Path::new(file).file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-/// What a flag says.
-fn flag_text(kind: &BlockKind) -> String {
-    match kind {
-        BlockKind::Preset(p) => p.name.clone(),
-        BlockKind::Tempo(t) => match (t.points.first(), t.points.last()) {
-            (Some(a), Some(b)) if t.points.len() > 1 => format!("{:.0} to {:.0} bpm", a.bpm, b.bpm),
-            (Some(a), _) => format!("{:.0} bpm, {}/{}", a.bpm, a.sig[0], a.sig[1]),
-            _ => "Tempo".into(),
-        },
-        _ => String::new(),
-    }
-}
-
-/// Row tops and heights: rows holding only tempo are short.
-fn row_layout(tl: &Timeline, rows: u32, tall: f32) -> Vec<(f32, f32)> {
-    let mut y = RULER;
-    (0..rows)
-        .map(|r| {
-            let h = if tempo_lane(tl.blocks.iter(), r) { 40.0 } else { tall };
-            let out = (y, h);
-            y += h;
-            out
-        })
-        .collect()
-}
-
-/// Whether row `r` holds only tempo changes: the Tempo lane, short and closed to other blocks.
-fn tempo_lane<'a>(blocks: impl Iterator<Item = &'a Block>, r: u32) -> bool {
-    let mut on = blocks.filter(|b| b.row == r).peekable();
-    on.peek().is_some() && on.all(|b| matches!(b.kind, BlockKind::Tempo(_)))
-}
-
-/// Rows to show: at least `tl.rows`, and always an empty one at the bottom.
-fn shown_rows(tl: &Timeline) -> u32 {
-    tl.blocks.iter().map(|b| b.row + 2).max().unwrap_or(1).max(tl.rows).clamp(1, 64)
-}
-
-/// The row at `y` from the top of the lanes; below the last, the next one.
-fn row_at(layout: &[(f32, f32)], y: f32) -> u32 {
-    layout.iter().position(|(top, h)| y < top + h).unwrap_or(layout.len()) as u32
-}
-
-fn is_flag(kind: &BlockKind) -> bool {
-    matches!(kind, BlockKind::Preset(_) | BlockKind::Tempo(_))
-}
-
-/// Where a block draws in a row at `top`: clips and scenes as long as they play, flags as wide
-/// as their text.
-fn block_rect(p: &Painter, b: &Block, song: &Song, left: f32, top: f32, height: f32, px: f32) -> Rect {
-    let x = left + b.at as f32 * px;
-    if is_flag(&b.kind) {
-        let w = theme::galley(p, &flag_text(&b.kind), 12.0, 600.0, 240.0).size().x + 36.0;
-        Rect::from_min_size(pos2(x, top + 6.0), vec2(w, 26.0))
-    } else {
-        let w = (song.block_len(b) as f32 * px - 2.0).max(14.0);
-        Rect::from_min_size(pos2(x + 1.0, top + 6.0), vec2(w, height - 12.0))
-    }
-}
-
-/// Rows for blocks spanning `spans` (row, start, end) once a block lands on `new`: the blocks it
-/// overlaps move to the lane `below`, pushing what they overlap there in turn.
-fn make_room(spans: &[(u32, f64, f64)], new: (u32, f64, f64), below: impl Fn(u32) -> Option<u32>) -> Vec<u32> {
-    let mut rows: Vec<u32> = spans.iter().map(|s| s.0).collect();
-    let mut queue = vec![(usize::MAX, new)];
-    while let Some((pusher, (row, a, b))) = queue.pop() {
-        let Some(next) = below(row) else { continue };
-        for (i, (r, s)) in rows.iter_mut().zip(spans).enumerate() {
-            if i != pusher && *r == row && s.1 < b && a < s.2 {
-                *r = next;
-                queue.push((i, (next, s.1, s.2)));
-            }
-        }
-    }
-    rows
-}
-
-fn lanes(ui: &mut Ui, app: &mut App, v: &mut View, song_name: &str) {
-    let Some(song) = app.project.songs.get(song_name).cloned() else { return };
-    let scene = app.ui.scene.clone();
-    let Some(tl) = song.timeline(scene.as_deref()).cloned() else { return };
-    if let Some(b) = app.ui.block.and_then(|i| tl.blocks.get(i)) {
-        v.picked = Some(b.at);
-    }
-    let tempo = tempo_map(app);
-    let (px, grid) = (v.zoom, v.snap);
-    let tall = if scene.is_some() { 64.0 } else { 76.0 };
-    let width = ui.available_width();
-    let origin = ui.cursor().min;
-    let p = ui.painter().clone();
-
-    // A block of this timeline or a browser item being dragged over the lanes shows where it
-    // would land; what it overlaps there moves down a lane. Release does what the preview shows.
-    let base = row_layout(&tl, shown_rows(&tl), tall);
-    let bottom = origin.y + base.last().map_or(RULER, |(y, h)| y + h);
-    let over = Rect::from_min_max(pos2(origin.x + LABELS, origin.y), pos2(origin.x + width, bottom));
-    let pointer = ui.ctx().pointer_interact_pos();
-    if !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
-        v.drag = None;
-    }
-    let mut moving: Option<(Option<usize>, Block)> = None;
-    if let Some(d) = &v.drag
-        && let Some(b) = tl.blocks.get(d.index)
-        && let Some(pos) = pointer
-    {
-        let dx = f64::from((pos.x - d.origin.x) / px);
-        let mut nb = b.clone();
-        if d.resize {
-            nb.len = (snap(grid, &tempo, d.at + d.len + dx) - d.at).max(0.25);
-        } else {
-            nb.at = snap(grid, &tempo, d.at + dx);
-            nb.row = row_at(&base, pos.y - origin.y).min(63);
-        }
-        moving = Some((Some(d.index), nb));
-    } else if let Some(drag) = egui::DragAndDrop::payload::<Drag>(ui.ctx())
-        && ui.rect_contains_pointer(over)
-        && let Some(pos) = pointer
-    {
-        let at = snap(grid, &tempo, f64::from((pos.x - over.left() + v.scroll) / px));
-        moving = new_block(app, &drag, row_at(&base, pos.y - origin.y).min(63), at, &tempo).map(|g| (None, g));
-    }
-    let mut shown = tl.clone();
-    if let Some((index, nb)) = &mut moving {
-        let others = || tl.blocks.iter().enumerate().filter(|(i, _)| Some(*i) != *index).map(|(_, b)| b);
-        let open = |r: u32| !tempo_lane(others(), r);
-        if let (BlockKind::Tempo(_), Some(b)) = (&nb.kind, index.and_then(|i| tl.blocks.get(i))) {
-            nb.row = b.row;
-        } else {
-            nb.row = (nb.row..64).find(|r| open(*r)).unwrap_or(nb.row);
-            let span = |b: &Block| (b.row, b.at, f64::from(block_rect(&p, b, &song, 0.0, 0.0, tall, px).right() / px));
-            let spans: Vec<_> = tl
-                .blocks
-                .iter()
-                .enumerate()
-                .map(|(i, b)| if Some(i) == *index { (u32::MAX, 0.0, 0.0) } else { span(b) })
-                .collect();
-            let below = |r: u32| (r + 1..64).find(|x| open(*x));
-            for (b, row) in shown.blocks.iter_mut().zip(make_room(&spans, span(nb), below)) {
-                b.row = row;
-            }
-        }
-        match index.and_then(|i| shown.blocks.get_mut(i)) {
-            Some(b) => *b = nb.clone(),
-            None => shown.blocks.push(nb.clone()),
-        }
-    }
-
-    let layout = row_layout(&shown, shown_rows(&shown), tall);
-    let height = layout.last().map_or(RULER, |(y, h)| y + h);
-    let (area, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    let labels = Rect::from_min_size(area.min, vec2(LABELS, height));
-    let lanes = Rect::from_min_max(pos2(area.left() + LABELS, area.top()), area.max);
-    p.line_segment(
-        [pos2(area.left(), area.top() + RULER), pos2(area.right(), area.top() + RULER)],
-        Stroke::new(1.0, theme::EDGE),
-    );
-    for (i, (y, h)) in layout.iter().enumerate() {
-        let bottom = area.top() + y + h;
-        if i + 1 < layout.len() {
-            p.line_segment([pos2(area.left(), bottom), pos2(area.right(), bottom)], Stroke::new(1.0, theme::EDGE));
-        }
-        if *h < 50.0 {
-            let at = pos2(labels.left() + 14.0, area.top() + y + h / 2.0);
-            theme::text(&p, at, Align2::LEFT_CENTER, "Tempo", 12.0, 400.0, theme::TEXT3);
-        }
-    }
-    let len = song.len(scene.as_deref());
-    let beats = (len + 16.0).max(f64::from(lanes.width() / px));
-    let playhead = app.engine.shared().beat();
-    let start = match v.play_from {
-        PlayFrom::Playhead => None,
-        PlayFrom::Selection => Some(v.picked.unwrap_or(0.0)),
-        PlayFrom::LastStart => Some(v.start),
-    };
-    let mut stopped = None;
-    let mut seek = None;
-    let mut enter = None;
-    let out = widgets::region(ui, lanes, |ui| {
-        egui::ScrollArea::horizontal().id_salt("timeline").show(ui, |ui| {
-            let size = vec2(beats as f32 * px, height);
-            let (rect, bg) = ui.allocate_exact_size(size, Sense::click());
-            let p = ui.painter().clone();
-            grid_lines(&p, rect, &tempo, px, beats);
-            let at_x = |x: f32| snap(grid, &tempo, f64::from((x - rect.left()) / px));
-            let ruler = Rect::from_min_size(rect.min, vec2(rect.width(), RULER));
-            let ruler_resp = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click());
-            let hover = ruler_resp.hover_pos().map(|pos| at_x(pos.x));
-            if ruler_resp.clicked()
-                && let Some(pos) = ruler_resp.interact_pointer_pos()
-            {
-                seek = Some(at_x(pos.x));
-            }
-            ruler_resp.on_hover_cursor(egui::CursorIcon::Crosshair);
-            for (i, b) in tl.blocks.iter().enumerate() {
-                let b = shown.blocks.get(i).unwrap_or(b);
-                let Some(&(ry, rh)) = layout.get(b.row as usize) else { continue };
-                // Blocks glide to a new row; the one being dragged follows the pointer.
-                let held = v.drag.as_ref().is_some_and(|d| d.index == i);
-                let id = egui::Id::unique(("block_y", song_name, &scene, i));
-                let top = rect.top() + ui.ctx().animate_value_with_time(id, ry, if held { 0.0 } else { 0.15 });
-                let selected = app.ui.block == Some(i);
-                let r = block_rect(&p, b, &song, rect.left(), top, rh, px);
-                if is_flag(&b.kind) {
-                    flag(&p, r, top + rh - 6.0, &b.kind, look(app, &b.kind), selected);
-                } else {
-                    block_body(&p, ui.clip_rect(), r, b, selected, app, v, &song, px);
-                }
-                let resp = ui.interact(r, ui.scope_id().with(("block", i)), Sense::click_and_drag());
-                let resizable = matches!(b.kind, BlockKind::Audio(_) | BlockKind::Midi(_));
-                let at_edge = |h: Pos2| h.x > r.right() - 8.0;
-                if resp.hovered() && resizable && resp.hover_pos().is_some_and(at_edge) {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
-                }
-                if resp.clicked() {
-                    app.ui.block = Some(i);
-                    v.point = None;
-                }
-                if resp.double_clicked()
-                    && let BlockKind::Scene(s) = &b.kind
-                {
-                    enter = Some(s.clone());
-                }
-                if resp.drag_started()
-                    && let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos())
-                {
-                    let resize = resizable && at_edge(origin);
-                    v.drag = Some(BlockDrag { index: i, at: b.at, len: b.len, resize, origin });
-                    app.ui.block = Some(i);
-                }
-                if resp.drag_stopped() {
-                    stopped = Some(i);
-                }
-            }
-            if let Some((None, g)) = &moving
-                && let Some(&(ry, rh)) = layout.get(g.row as usize)
-            {
-                let mut gp = p.clone();
-                gp.multiply_opacity(0.5);
-                let top = rect.top() + ry;
-                let r = block_rect(&gp, g, &song, rect.left(), top, rh, px);
-                if is_flag(&g.kind) {
-                    flag(&gp, r, top + rh - 6.0, &g.kind, look(app, &g.kind), false);
-                } else {
-                    block_body(&gp, ui.clip_rect(), r, g, false, app, v, &song, px);
-                }
-            }
-            if let Some(pos) = bg.interact_pointer_pos().filter(|_| bg.clicked()) {
-                app.ui.block = None;
-                if pos.y < rect.top() + RULER {
-                    seek = Some(at_x(pos.x));
-                }
-            }
-            // Where Play starts, as an outline under the playhead.
-            if let Some(s) = start {
-                let x = rect.left() + s as f32 * px;
-                let tri =
-                    vec![pos2(x - 5.5, rect.top() + 1.0), pos2(x + 5.5, rect.top() + 1.0), pos2(x, rect.top() + 9.5)];
-                p.add(Shape::closed_line(tri, Stroke::new(1.5, theme::ACCENT)));
-            }
-            let x = rect.left() + playhead as f32 * px;
-            p.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], Stroke::new(2.0, theme::ACCENT));
-            let tri = vec![pos2(x - 6.0, rect.top()), pos2(x + 6.0, rect.top()), pos2(x, rect.top() + 10.0)];
-            p.add(Shape::convex_polygon(tri, theme::ACCENT, Stroke::NONE));
-            if let Some(h) = hover {
-                let x = rect.left() + h as f32 * px;
-                widgets::cursor(&p, x, rect.top(), rect.bottom(), &position(&tempo, h, grid), ui.clip_rect());
-            }
-        })
-    });
-    v.scroll = out.state.clamped_offset().x;
-    match moving {
-        Some((None, g))
-            if ui.input(|i| i.pointer.any_released())
-                && egui::DragAndDrop::take_payload::<Drag>(ui.ctx()).is_some() =>
-        {
-            let rows: Vec<u32> = shown.blocks.iter().map(|b| b.row).collect();
-            drop(app, song_name, g, &rows);
-        }
-        Some((Some(i), _)) if stopped == Some(i) => {
-            v.drag = None;
-            if shown.blocks != tl.blocks
-                && let Some(t) = timeline_mut(app, song_name)
-            {
-                t.blocks = shown.blocks;
-                app.commit("Move block");
-            }
-        }
-        _ => {}
-    }
-    if stopped.is_some() {
-        v.drag = None;
-    }
-    if let Some(beat) = seek {
-        app.engine.seek(beat);
-        v.start = beat;
-    }
-    if let Some(s) = enter {
-        app.cue(Some(song_name), Some(&s));
-    }
-    let delete = ui.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
-        && !ui.ctx().egui_wants_keyboard_input();
-    if delete
-        && let Some(i) = app.ui.block.take()
-        && let Some(t) = timeline_mut(app, song_name)
-        && i < t.blocks.len()
-    {
-        t.blocks.remove(i);
-        app.commit("Delete block");
-    }
-}
-
-/// Bars in the ruler and down the rows; beats when there is room.
-fn grid_lines(p: &Painter, rect: Rect, tempo: &TempoMap, px: f32, beats: f64) {
-    let bar_px = px * bar_len(tempo.sig_at(0.0)) as f32;
-    let every = [1, 2, 4, 8, 16, 32].into_iter().find(|n| *n as f32 * bar_px >= 30.0).unwrap_or(64);
-    let rows_top = rect.top() + RULER;
-    let mut beat = 0.0;
-    while beat < beats {
-        let x = rect.left() + beat as f32 * px;
-        let (bar, b) = tempo.bar_beat(beat);
-        if (b - 1.0).abs() < 1e-6 {
-            let major = (bar - 1) % every == 0;
-            let color = if major { theme::RULER_MAJOR } else { theme::GRID_BAR };
-            p.line_segment(
-                [pos2(x, rect.top() + if major { 0.0 } else { 14.0 }), pos2(x, rows_top)],
-                Stroke::new(1.0, color),
-            );
-            p.line_segment([pos2(x, rows_top), pos2(x, rect.bottom())], Stroke::new(1.0, theme::GRID_BAR));
-            if major {
-                let at = pos2(x + 4.0, rect.top() + 7.0);
-                theme::text(p, at, Align2::LEFT_TOP, &bar.to_string(), 11.0, 600.0, theme::TEXT3);
-            }
-        } else if px >= 8.0 {
-            p.line_segment([pos2(x, rows_top), pos2(x, rect.bottom())], Stroke::new(1.0, theme::GRID_BEAT));
-        }
-        beat += 1.0;
-    }
-}
-
-/// A block's icon and colors; a patch change takes its patch's.
-fn look(app: &App, kind: &BlockKind) -> (Icon, theme::Signal) {
-    match kind {
-        BlockKind::Preset(p) => crate::chain::patch_look(&app.project, &p.name),
-        kind => (Icon::Tempo, theme::block(kind)),
-    }
-}
-
-/// A patch change or a tempo change: a flag on a pole.
-fn flag(p: &Painter, r: Rect, bottom: f32, kind: &BlockKind, (icon, sig): (Icon, theme::Signal), selected: bool) {
-    let pole = if selected { theme::ACCENT } else { sig.color };
-    p.rect_filled(Rect::from_min_max(pos2(r.left(), r.top()), pos2(r.left() + 2.0, bottom)), 0.0, pole);
-    let tab = Rect::from_min_max(pos2(r.left() + 2.0, r.top()), r.max);
-    let round = egui::CornerRadius { nw: 0, sw: 0, ne: 6, se: 6 };
-    p.rect_filled(tab, round, sig.fill);
-    if selected {
-        p.rect_stroke(tab, round, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
-    }
-    icons::paint(
-        p,
-        Rect::from_min_size(pos2(tab.left() + 7.0, tab.center().y - 6.5), Vec2::splat(13.0)),
-        icon,
-        sig.color,
-    );
-    theme::text_max(
-        p,
-        pos2(tab.left() + 26.0, tab.center().y),
-        Align2::LEFT_CENTER,
-        &flag_text(kind),
-        12.0,
-        600.0,
-        theme::TEXT,
-        240.0,
-    );
-}
-
-/// A clip or a scene: a box as long as it plays.
-#[allow(clippy::too_many_arguments)]
-fn block_body(
-    p: &Painter,
-    clip: Rect,
-    r: Rect,
-    b: &Block,
-    selected: bool,
-    app: &mut App,
-    v: &mut View,
-    song: &Song,
-    px: f32,
-) {
-    let sig = theme::block(&b.kind);
-    let stroke = if selected { Stroke::new(2.0, theme::ACCENT) } else { Stroke::new(1.0, sig.edge) };
-    p.rect(r, 7.0, sig.fill, stroke, StrokeKind::Inside);
-    let p = p.with_clip_rect(r.shrink(1.0).intersect(clip));
-    let (icon, name) = match &b.kind {
-        BlockKind::Audio(a) => (Icon::Audio, stem(&a.file)),
-        BlockKind::Midi(m) => (Icon::Midi, stem(&m.file)),
-        BlockKind::Scene(s) => (Icon::Scene, s.clone()),
-        _ => (Icon::Audio, String::new()),
-    };
-    icons::paint(&p, Rect::from_min_size(pos2(r.left() + 7.0, r.top() + 5.0), Vec2::splat(12.0)), icon, sig.color);
-    let label =
-        theme::text(&p, pos2(r.left() + 24.0, r.top() + 11.0), Align2::LEFT_CENTER, &name, 12.0, 600.0, theme::TEXT);
-    let looped =
-        matches!(&b.kind, BlockKind::Midi(m) if m.looped) || matches!(&b.kind, BlockKind::Audio(a) if a.looped);
-    if looped {
-        let r = Rect::from_min_size(pos2(label.right() + 6.0, r.top() + 4.5), Vec2::splat(13.0));
-        icons::paint(&p, r, Icon::Loop, sig.text);
-    }
-    let body = Rect::from_min_max(pos2(r.left(), r.top() + 21.0), pos2(r.right(), r.bottom() - 4.0));
-    match &b.kind {
-        BlockKind::Audio(a) => {
-            let len = song.block_len(b);
-            if let Some(peaks) = blocks::peaks(app, v, &a.file) {
-                let secs = blocks::clip_seconds(app, &a.file).max(0.01);
-                let span = len * 60.0 / app.engine.shared().bpm().max(1.0);
-                blocks::wave(&p, body, peaks, secs, span, a.looped, sig.color.gamma_multiply(0.75));
-            }
-        }
-        BlockKind::Midi(m) => {
-            let full = app.project.root.join(&m.file);
-            if let Ok(clip) = app.engine.midi_clip(&full) {
-                let len = song.block_len(b);
-                blocks::notes(&p, body.shrink2(vec2(0.0, 2.0)), &clip, len, m.looped, sig.text, px);
-            }
-        }
-        BlockKind::Scene(s) => {
-            if let Some(t) = song.scenes.get(s) {
-                preview(&p, body.shrink2(vec2(8.0, 2.0)), t, song, px);
-            }
-        }
-        _ => {}
-    }
-}
-
-/// What a scene holds, in miniature: one thin line per row.
-pub(crate) fn preview(p: &Painter, r: Rect, t: &Timeline, song: &Song, px: f32) {
-    for b in &t.blocks {
-        let y = r.top() + b.row as f32 * 9.0;
-        if y + 5.0 > r.bottom() {
-            continue;
-        }
-        let x = r.left() + b.at as f32 * px;
-        let sig = theme::block(&b.kind);
-        match &b.kind {
-            BlockKind::Preset(_) => {
-                _ = p.rect_filled(Rect::from_min_size(pos2(x, y - 2.0), vec2(3.0, 10.0)), 1.0, sig.color)
-            }
-            BlockKind::Tempo(_) => {}
-            _ => {
-                let w = (song.block_len(b) as f32 * px).max(4.0);
-                p.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, 5.0)), 2.0, sig.color.gamma_multiply(0.7));
-            }
-        }
-    }
-}
-
-/// The block a browser item makes. Clips keep the path they were dragged from.
-fn new_block(app: &mut App, drag: &Drag, row: u32, at: f64, tempo: &TempoMap) -> Option<Block> {
-    let (kind, len) = match drag {
+/// The block a browser item makes at `at`. Clips keep the path they were dragged from.
+pub(crate) fn new_block(app: &mut App, drag: &Drag, at: f64, tempo: &TempoMap) -> Option<Block> {
+    match drag {
         Drag::Preset(name) => {
             let mut pb = PresetBlock { name: name.clone(), ..Default::default() };
             blocks::fit(app, &mut pb);
-            (BlockKind::Preset(pb), 0.0)
+            Some(Block::new(0, at, 0.0, BlockKind::Preset(pb)))
         }
-        Drag::Scene(name) => (BlockKind::Scene(name.clone()), 0.0),
-        Drag::Clip(path) => {
-            let full = app.project.root.join(path);
-            if backline_app::is_midi(path) {
-                let beats = app.engine.midi_clip(&full).map_or(4.0, |c| c.beats);
-                let bar = bar_len(tempo.sig_at(at));
-                let player = app
-                    .project
-                    .midi_players
-                    .iter()
-                    .find(|(_, m)| m.instrument.is_some())
-                    .map_or_else(|| backline_model::DEFAULT.to_string(), |(n, _)| n.clone());
-                (
-                    BlockKind::Midi(MidiBlock { file: path.clone(), player, ..Default::default() }),
-                    ((beats / bar).ceil().max(1.0)) * bar,
-                )
-            } else {
-                let secs = app.engine.audio_clip(&full).map_or(4.0, |c| c.seconds());
-                (
-                    BlockKind::Audio(AudioBlock { file: path.clone(), ..Default::default() }),
-                    secs * tempo.bpm_at(at) / 60.0,
-                )
-            }
-        }
-        Drag::Device(_) | Drag::Song(_) | Drag::Control(_) | Drag::Row(_) | Drag::PatchFile(_) | Drag::Tile(_) => {
-            return None;
-        }
-    };
-    Some(Block { row, at, len, kind })
+        Drag::Scene(name) => Some(Block::new(0, at, 0.0, BlockKind::Scene(name.clone()))),
+        Drag::Clip(path) => Some(actions::clip_block(app, path, at, tempo)),
+        _ => None,
+    }
 }
 
-/// Puts a browser item down; `rows` moves other blocks out of its way. Clips from outside the
-/// project are copied in.
-fn drop(app: &mut App, song: &str, mut block: Block, rows: &[u32]) {
-    if let BlockKind::Audio(AudioBlock { file, .. }) | BlockKind::Midi(MidiBlock { file, .. }) = &mut block.kind {
+/// Puts a browser item down. Clips from outside the project are copied in.
+pub(crate) fn drop_block(app: &mut App, v: &mut View, mut block: Block) {
+    if let BlockKind::Audio(backline_model::AudioBlock { file, .. }) | BlockKind::Midi(MidiBlock { file, .. }) =
+        &mut block.kind
+    {
         match import_clip(app, file) {
             Ok(rel) => *file = rel,
             Err(e) => {
@@ -972,7 +573,14 @@ fn drop(app: &mut App, song: &str, mut block: Block, rows: &[u32]) {
             }
         }
     }
-    insert(app, song, block, rows);
+    let map = tempo_map(app);
+    actions::detect_tempo(app, &mut block, &map);
+    let (at, row) = (block.at, block.row);
+    let b = Block { at: 0.0, row: 0, ..block };
+    if let Some(added) = actions::edit(app, v, "Add block", "added", |s, sc| s.paste(sc, &[b], at, Some(row))) {
+        app.ui.blocks = added;
+        v.tl.pane = Pane::Timeline;
+    }
 }
 
 /// A clip path inside the project; files from elsewhere are copied into `clips/`.
@@ -991,3 +599,7 @@ pub(crate) fn import_clip(app: &App, path: &str) -> Result<String, String> {
     std::fs::copy(p, dir.join(&target)).map_err(|e| e.to_string())?;
     Ok(format!("clips/{target}"))
 }
+
+#[cfg(test)]
+#[path = "songs_tests.rs"]
+mod tests;

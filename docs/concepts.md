@@ -17,8 +17,9 @@ instruments too ([Decent Sampler](decent-sampler.md)). Built-in MIDI effects: Tr
 Arpeggiator. Audio effects come from Soundcraft (EQ, dynamics, reverbs, delays, modulation...).
 External plugins: CLAP, VST3, Audio Units.
 
-**Preset** (a *patch* in the app): a chain of devices with a volume, a mute and controls. The
-chain decides what it takes and gives: MIDI to audio (with an instrument: a keyboard sound), MIDI
+**Preset** (a *patch* in the app): a chain of devices with a volume, a mute and controls. A patch
+that takes MIDI says whether its notes are piano keys or drums: MIDI clips show one or the other.
+The chain decides what it takes and gives: MIDI to audio (with an instrument: a keyboard sound), MIDI
 to MIDI (MIDI effects only, e.g. to play a hardware synth) or audio to audio (audio effects only,
 e.g. a vocal chain on a mic input). Patch changes in songs pick where it plays from and to.
 A device can only go where it gets what it takes; dropping an instrument on an instrument replaces it
@@ -53,10 +54,6 @@ keyboard and the stage keyboard can both map onto Generic.
 outputs (`Master` = 1+2, `In-ear` = 3). MIDI input buses group ports and channels (`Keys` = the
 Alesis, channel 1). `All` means every MIDI input. Projects use names only, so they travel.
 
-**Player**: how clips play. An audio player is an audio-effect chain and an output (the default
-one has a limiter). A MIDI player is MIDI effects, an optional instrument preset, and an output:
-audio with an instrument, a MIDI output bus without.
-
 **Song**: a timeline of **blocks** on free rows (rows only let blocks overlap). Time is in beats
 (quarter notes). Blocks:
 - **Preset** (*patch change*): instant. Switches what one input bus plays, and sends it to an
@@ -64,12 +61,20 @@ audio with an instrument, a MIDI output bus without.
   input plays its own copy of the preset: two keyboards on the same preset share no notes, knobs
   or outputs, and a keyboard's knobs move only its own copy. Every patch change puts the knobs
   back at the preset's saved values.
-- **Audio clip**, **MIDI clip**: a file played through a player; can loop.
-- **Tempo**: bpm and time signature. One point is an instant change; more points move the tempo
-  along a curve. 120 bpm 4/4 by default.
-- **Scene**: plays a scene.
+- **Audio clip**, **MIDI clip**: a file played through one patch, or None, to an output. Chains
+  of effects are built as patches. Clips can loop, and start anywhere in their file (*offset*).
+  Audio clips fade, reverse, and shift pitch; warped, they follow the song's tempo. Notes live in
+  the `.mid` file: clips sharing a file share its notes until one is made unique.
+- **Tempo**: bpm and time signature. One point is an instant change, a flag; more points move the
+  tempo along a curve, a block. Any lane, and inside scenes. A change holds until the next one;
+  before the first, 120 bpm 4/4. Two changes may not share time ([rules](song-editor.md#tempo)).
+- **Scene**: plays a scene. Trimmed, it plays part of it: what the scene set before that point
+  (patch, tempo) still counts. Longer than the scene, it repeats it if the scene loops.
 
-**Scene**: a named timeline inside a song, used as a block. Edit it once; every use follows.
+Any block can be deactivated: it stays on the timeline and doesn't play.
+
+**Scene**: a named timeline inside a song, used as a block. Edit it once; every use follows. Like a
+MIDI clip it can loop: each use has its own length, the loop's length is the scene's.
 Scenes nest but cannot contain themselves; the song's main scene cannot be nested. Opening a
 scene plays it alone, at the song's tempo where it is first used.
 

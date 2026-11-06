@@ -86,6 +86,22 @@ fn serve_mcp(dir: Option<PathBuf>, audio: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows a file in the system's file manager.
+fn reveal(path: &std::path::Path) {
+    let opened = if cfg!(target_os = "macos") {
+        std::process::Command::new("open").arg("-R").arg(path).spawn()
+    } else if cfg!(windows) {
+        std::process::Command::new("explorer").arg(format!("/select,{}", path.display())).spawn()
+    } else {
+        // xdg-open shows folders: a file's folder, then.
+        let dir = if path.is_dir() { path } else { path.parent().unwrap_or(path) };
+        std::process::Command::new("xdg-open").arg(dir).spawn()
+    };
+    if let Err(e) = opened {
+        log::warn!("cannot show {}: {e}", path.display());
+    }
+}
+
 struct Desktop {
     shell: backline_ui::Shell,
 }
@@ -125,7 +141,10 @@ fn desktop(arg: Option<PathBuf>) -> Result<(), String> {
     let app = Arc::new(Mutex::new(app));
     let services = backline_ui::Services {
         pick_folder: Some(Box::new(|title: &str| rfd::FileDialog::new().set_title(title).pick_folder())),
+        pick_file: Some(Box::new(|title: &str| rfd::FileDialog::new().set_title(title).pick_file())),
+        reveal: Some(Box::new(reveal)),
         demo_dir: demo_dir(),
+        touch: false,
     };
     let shell = backline_ui::Shell::new(Arc::clone(&app), services);
     let options = eframe::NativeOptions {

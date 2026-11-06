@@ -1,7 +1,6 @@
 //! The realtime engine.
 //!
-//! Every preset and player of the project is a live *instance*, so switching presets on stage
-//! is instant. [`Engine::sync`] turns the document into instances and a sequenced song,
+//! Every patch of the project is a live *instance*, so switching presets on stage is instant. [`Engine::sync`] turns the document into instances and a sequenced song,
 //! sending only what changed: a parameter edit becomes a parameter message, a new device
 //! rebuilds that one instance.
 
@@ -9,18 +8,24 @@ mod chain;
 mod clips;
 mod io;
 mod meter;
+pub mod notes;
 mod process;
 mod rig;
+mod tempo;
 
-pub use clips::{AudioClip, Clips, MidiClip, load_audio, load_midi};
+pub use clips::{AudioClip, Clips, MidiClip, load_audio, load_midi, transients};
 pub use io::{AudioStatus, audio_devices};
 pub use meter::Level;
 pub use process::{Action, Event, Shared};
 pub use rig::Flow;
+pub use tempo::detect_bpm;
 
 use backline_devices::PluginStateReader;
-use backline_model::{ALL_INPUTS, BlockKind, MidiCtl, Preset, Project, Settings, Slot, SlotKind, Song, flatten};
-use process::{ControlRt, Garbage, Instance, Item, ItemKind, Msg, Ports, Process, Route, Routing, SongRt, TargetRt};
+use backline_model::{ALL_INPUTS, BlockKind, MidiCtl, Note, Preset, Project, Settings, Slot, Song, flatten};
+use process::{
+    AudioRt, ControlRt, Garbage, Instance, Item, ItemKind, Listening, Msg, Ports, Process, Route, Routing, SongRt,
+    TargetRt,
+};
 use rig::{Dev, Spec, db_gain, devices, instantiate, resolve, same_shape};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -44,7 +49,7 @@ pub fn preset_flow(project: &Project, name: &str) -> Flow {
     resolve(project, "", &p.chain, &mut vec![name.to_string()]).ok()?.1
 }
 
-/// Instance key of a preset, audio player or MIDI player.
+/// Instance key of a preset.
 pub fn preset_key(name: &str) -> String {
     format!("preset/{name}")
 }
@@ -58,11 +63,14 @@ fn copy_key(name: &str, input: &str, channel: Option<u8>) -> String {
     }
 }
 
-pub fn audio_player_key(name: &str) -> String {
-    format!("audio/{name}")
-}
-pub fn midi_player_key(name: &str) -> String {
-    format!("midi/{name}")
+/// Instance key of what plays clips through `patch` to `output`: a copy of the patch, or a bare
+/// route without one. Every (patch, output) has its own.
+pub fn clip_key(midi: bool, patch: Option<&str>, output: &str) -> String {
+    match patch {
+        Some(p) => format!("preset/{p}:clip:{output}"),
+        None if midi => format!("clip/midi/{output}"),
+        None => format!("clip/audio/{output}"),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -88,8 +96,9 @@ struct Built {
     copy: bool,
 }
 
-/// Song, scene, the song, generation, output routes: what the running song was built from.
-type SongKey = (String, Option<String>, Song, u64, Vec<Result<Route, String>>);
+/// Song, scene, the song, generation, output routes, edited notes: what the running song was
+/// built from.
+type SongKey = (String, Option<String>, Song, u64, Vec<Result<Route, String>>, BTreeMap<String, Vec<Note>>);
 
 type ControlsKey = Vec<(Vec<(usize, MidiCtl)>, Vec<TargetRt>)>;
 
@@ -238,6 +247,11 @@ impl Engine {
         self.send(Msg::Jump(None));
     }
 
+    /// Plays `from..to` over and over; `None`: no loop.
+    pub fn set_loop(&self, stretch: Option<(f64, f64)>) {
+        self.send(Msg::Loop(stretch));
+    }
+
     /// Releases every note everywhere.
     pub fn panic(&self) {
         self.send(Msg::Panic);
@@ -283,6 +297,13 @@ impl Engine {
     /// Plays a MIDI message into the preview.
     pub fn preview_midi(&self, msg: [u8; 3]) {
         self.midi(PREVIEW, msg);
+    }
+
+    /// Plays an audio clip on its own out of Master, from its start: the browser's preview. `None`
+    /// stops it.
+    pub fn listen(&self, settings: &Settings, clip: Option<Arc<AudioClip>>) {
+        let route = self.route(settings, backline_model::MASTER, false).unwrap_or_default();
+        self.send(Msg::Listen(clip.map(|c| Box::new(Listening::new(c, route)))));
     }
 
     fn remove(&mut self, key: &str) {
@@ -450,27 +471,10 @@ impl Engine {
             }
             wanted.push((preset_key(name), spec, false));
         }
-        for (name, p) in &project.audio_players {
-            let key = audio_player_key(name);
-            let spec = self
-                .spec(project, settings, &key, &p.chain, None, p.volume_db, false, Some(&p.output))
-                .and_then(|s| if s.midi_in { Err("audio players take audio effects only".to_string()) } else { Ok(s) });
-            wanted.push((key, spec, false));
-        }
-        for (name, p) in &project.midi_players {
-            let key = midi_player_key(name);
-            let mut chain = p.chain.clone();
-            let mut db = p.volume_db;
-            if let Some(inst) = &p.instrument {
-                chain.push(Slot {
-                    id: "instrument".into(),
-                    bypass: false,
-                    kind: SlotKind::Preset { preset: inst.clone() },
-                });
-                db += project.presets.get(inst).map_or(0.0, |x| x.volume_db);
-            }
-            let spec = self.spec(project, settings, &key, &chain, None, db, false, Some(&p.output));
-            wanted.push((key, spec, false));
+        for (midi, patch, output) in clip_routes(project) {
+            let key = clip_key(midi, patch.as_deref(), &output);
+            let spec = self.clip_spec(project, settings, midi, patch.as_deref(), &output);
+            wanted.push((key, spec, patch.is_some()));
         }
         if let Some(p) = &self.preview {
             let spec = self.spec(project, settings, PREVIEW, &p.chain, None, p.volume_db, false, None);
@@ -495,8 +499,32 @@ impl Engine {
         self.sync_song(project, settings, song);
     }
 
-    /// `output` is a player's; a preset plays to Master or the first MIDI output until a
-    /// preset block routes it.
+    /// What plays clips through `patch` to `output`.
+    fn clip_spec(
+        &self,
+        project: &Project,
+        settings: &Settings,
+        midi: bool,
+        patch: Option<&str>,
+        output: &str,
+    ) -> Result<InstSpec, String> {
+        let Some(name) = patch else {
+            let route = self.route(settings, output, midi)?;
+            let nodes = vec![Spec::Tap(String::new())];
+            return Ok(InstSpec { nodes, midi_in: midi, midi_out: midi, gain: 1.0, route });
+        };
+        let p = project.presets.get(name).ok_or_else(|| format!("no patch `{name}`"))?;
+        let key = preset_key(name);
+        let spec = self.spec(project, settings, &key, &p.chain, Some(name), p.volume_db, p.mute, Some(output))?;
+        if spec.midi_in != midi {
+            let wants = if midi { "takes audio, not notes" } else { "takes notes, not audio" };
+            return Err(format!("{name} {wants}"));
+        }
+        Ok(spec)
+    }
+
+    /// `output` is a clip's; a preset plays to Master or the first MIDI output until a preset
+    /// block routes it.
     #[allow(clippy::too_many_arguments)]
     fn spec(
         &self,
@@ -721,7 +749,8 @@ impl Engine {
             .map(|b| self.route(settings, &b.name, false))
             .chain(settings.midi_outputs.iter().map(|b| self.route(settings, &b.name, true)))
             .collect();
-        let key = (name.to_string(), scene.map(String::from), song.clone(), self.generation, routes);
+        let notes = project.notes.clone();
+        let key = (name.to_string(), scene.map(String::from), song.clone(), self.generation, routes, notes);
         if self.song.as_ref() == Some(&key) {
             return;
         }
@@ -734,6 +763,24 @@ impl Engine {
             }
         }
         self.song = Some(key);
+    }
+
+    /// The instance clips play through; a problem when it doesn't exist.
+    fn clip_instance(
+        &self,
+        midi: bool,
+        patch: Option<&str>,
+        output: &str,
+        problems: &mut Vec<String>,
+    ) -> Option<usize> {
+        let inst = self.keys.get(&clip_key(midi, patch, output)).copied().filter(|i| self.built.contains_key(i));
+        if inst.is_none() {
+            problems.push(match patch {
+                Some(p) => format!("{p} can't play this clip"),
+                None => format!("no output `{output}`"),
+            });
+        }
+        inst
     }
 
     fn build_song(
@@ -771,49 +818,60 @@ impl Engine {
                     }
                 }
                 BlockKind::Audio(a) => {
-                    let clip = self.clips.audio(&project.root.join(&a.file));
-                    match (clip, self.keys.get(&audio_player_key(&a.player))) {
-                        (Ok(clip), Some(&inst)) => {
-                            ItemKind::Audio { clip, inst, gain: db_gain(a.gain_db), looped: a.looped }
-                        }
-                        (Err(e), _) => {
-                            problems.push(e);
-                            continue;
-                        }
-                        (_, None) => {
-                            problems.push(format!("no audio player `{}`", a.player));
-                            continue;
-                        }
-                    }
+                    let inst = self.clip_instance(false, a.patch.as_deref(), &a.output, &mut problems);
+                    let clip = self.clips.audio(&project.root.join(&a.file)).map_err(|e| problems.push(e));
+                    let (Ok(clip), Some(inst)) = (clip, inst) else { continue };
+                    let warp = (a.warp.on && a.warp.bpm > 0.0).then(|| a.warp.clone());
+                    ItemKind::Audio(Box::new(AudioRt {
+                        clip,
+                        inst,
+                        gain: db_gain(a.gain_db),
+                        looped: a.looped,
+                        reverse: a.reverse,
+                        offset: f.offset,
+                        speed: a.speed(),
+                        fade_in: a.fade_in,
+                        fade_out: a.fade_out,
+                        warp,
+                    }))
                 }
                 BlockKind::Midi(m) => {
+                    let inst = self.clip_instance(true, m.patch.as_deref(), &m.output, &mut problems);
                     let clip = self.clips.midi(&project.root.join(&m.file));
-                    match (clip, self.keys.get(&midi_player_key(&m.player))) {
-                        (Ok(clip), Some(&inst)) => {
-                            let bar = backline_model::bar_len(tempo.sig_at(f.at));
-                            let loop_len = m.looped.then(|| ((clip.beats / bar).ceil().max(1.0)) * bar);
-                            ItemKind::Midi { clip, inst, transpose: m.transpose, loop_len }
-                        }
-                        (Err(e), _) => {
-                            problems.push(e);
-                            continue;
-                        }
-                        (_, None) => {
-                            problems.push(format!("no MIDI player `{}`", m.player));
-                            continue;
-                        }
-                    }
+                    let clip = match project.notes.get(&m.file) {
+                        Some(notes) => Ok(Arc::new(MidiClip::with_notes(clip.ok().as_deref(), notes))),
+                        None => clip.map_err(|e| problems.push(e)),
+                    };
+                    let (Ok(clip), Some(inst)) = (clip, inst) else { continue };
+                    let bar = backline_model::bar_len(tempo.sig_at(f.at));
+                    let own = ((clip.beats / bar).ceil().max(1.0)) * bar;
+                    let loop_len = m.looped.then_some(if m.loop_len > 0.0 { m.loop_len } else { own });
+                    ItemKind::Midi { clip, inst, transpose: m.transpose, loop_len, offset: f.offset }
                 }
                 BlockKind::Tempo(_) | BlockKind::Scene(_) => continue,
             };
-            items.push(Item { at: f.at, len: f.len, kind });
+            items.push(Item { at: f.at, len: f.len, skip: f.skip, kind });
         }
         if !problems.is_empty() {
+            problems.sort();
             problems.dedup();
             self.errors.insert("song".into(), problems.join("; "));
         }
         Ok(SongRt { tempo, items, len: song.len(scene) })
     }
+}
+
+/// (is MIDI, patch, output) of every clip in the project.
+fn clip_routes(project: &Project) -> std::collections::BTreeSet<(bool, Option<String>, String)> {
+    let timelines = project.songs.values().flat_map(|s| std::iter::once(&s.main).chain(s.scenes.values()));
+    timelines
+        .flat_map(|t| &t.blocks)
+        .filter_map(|b| match &b.kind {
+            BlockKind::Audio(a) => Some((false, a.patch.clone(), a.output.clone())),
+            BlockKind::Midi(m) => Some((true, m.patch.clone(), m.output.clone())),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Messages that turn instance `a` into `b` (same shape).

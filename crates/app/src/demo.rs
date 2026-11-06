@@ -2,8 +2,8 @@
 //! here, so it ships no third-party material.
 
 use backline_model::{
-    AudioBlock, AudioPlayer, Block, BlockKind, Control, Curve, Layer, Meta, MidiBlock, MidiPlayer, Preset, PresetBlock,
-    Project, Setlist, Slot, SlotKind, Song, Target, TempoBlock, TempoPoint, Timeline,
+    AudioBlock, Block, BlockKind, Control, Curve, Fade, Layer, Meta, MidiBlock, Preset, PresetBlock, Project, Setlist,
+    Slot, SlotKind, Song, Target, TempoBlock, TempoPoint, Timeline, Warp,
 };
 use soundcraft_midi::{Note, Sequence, Smf, SmfTrack};
 use std::collections::BTreeSet;
@@ -22,7 +22,7 @@ fn preset(chain: Vec<Slot>, controls: Vec<Control>) -> Preset {
 }
 
 fn block(row: u32, at: f64, len: f64, kind: BlockKind) -> Block {
-    Block { row, at, len, kind }
+    Block::new(row, at, len, kind)
 }
 
 fn preset_block(name: &str) -> BlockKind {
@@ -35,13 +35,23 @@ fn tempo(points: &[(f64, f64, [u8; 2])]) -> BlockKind {
     })
 }
 
-fn midi(file: &str, player: &str) -> BlockKind {
-    BlockKind::Midi(MidiBlock { file: file.into(), player: player.into(), looped: true, ..Default::default() })
+fn midi(file: &str, patch: &str) -> BlockKind {
+    BlockKind::Midi(MidiBlock { file: file.into(), patch: Some(patch.into()), looped: true, ..Default::default() })
 }
+
+fn audio(file: &str) -> AudioBlock {
+    AudioBlock { file: file.into(), patch: Some(LIMITER.into()), ..Default::default() }
+}
+
+const LIMITER: &str = "Limiter";
+const BACKING: &str = "clips/Night Drive backing.wav";
+/// The backing track's tempo and length in beats.
+const BACKING_BPM: f64 = 96.0;
+const BACKING_BEATS: f64 = 64.0;
 
 pub fn project(root: &Path) -> Project {
     let mut p = Project::new(root.to_path_buf());
-    let order = ["Stage Piano", "Juno Pad", "Piano + Lead", "Lead", "808 Kit"];
+    let order = ["Stage Piano", "Juno Pad", "Piano + Lead", "Lead", "808 Kit", LIMITER];
     p.meta = Meta { default_setlist: Some("Tonight".into()), patches: order.map(String::from).to_vec() };
 
     let pad = preset(
@@ -113,18 +123,16 @@ pub fn project(root: &Path) -> Project {
     p.presets.insert("Piano + Lead".into(), preset(vec![split], Vec::new()));
     p.presets.insert(
         "808 Kit".into(),
-        preset(
-            vec![Slot::device("kit", "kit808")],
-            vec![control("Kick Decay", "K8", vec![target("kit", "kick_decay", 200.0, 2500.0, Curve::Exponential)])],
-        ),
+        Preset {
+            drums: true,
+            ..preset(
+                vec![Slot::device("kit", "kit808")],
+                vec![control("Kick Decay", "K8", vec![target("kit", "kick_decay", 200.0, 2500.0, Curve::Exponential)])],
+            )
+        },
     );
-
-    let mut limiter = AudioPlayer::default();
-    limiter.chain.push(Slot::device("limiter", "maximizer").with_params(&[("threshold", -3.0), ("ceiling", -1.0)]));
-    p.audio_players.insert(backline_model::DEFAULT.into(), limiter);
-    p.midi_players.insert("808".into(), MidiPlayer { instrument: Some("808 Kit".into()), ..Default::default() });
-    p.midi_players
-        .insert(backline_model::DEFAULT.into(), MidiPlayer { output: "MIDI Out".into(), ..Default::default() });
+    let limiter = Slot::device("limiter", "maximizer").with_params(&[("threshold", -3.0), ("ceiling", -1.0)]);
+    p.presets.insert(LIMITER.into(), preset(vec![limiter], Vec::new()));
 
     p.songs.insert(
         "Opening".into(),
@@ -133,6 +141,16 @@ pub fn project(root: &Path) -> Project {
                 blocks: vec![
                     block(0, 0.0, 0.0, tempo(&[(0.0, 120.0, [4, 4])])),
                     block(1, 0.0, 0.0, preset_block("Juno Pad")),
+                    block(
+                        2,
+                        0.0,
+                        8.0,
+                        BlockKind::Midi(MidiBlock {
+                            file: "clips/chords.mid".into(),
+                            patch: Some("Juno Pad".into()),
+                            ..Default::default()
+                        }),
+                    ),
                 ],
                 ..Default::default()
             },
@@ -144,13 +162,16 @@ pub fn project(root: &Path) -> Project {
     let verse = Timeline {
         blocks: vec![
             block(0, 0.0, 0.0, preset_block("Piano + Lead")),
-            block(1, 0.0, 16.0, midi("clips/beat.mid", "808")),
-            block(2, 12.0, 4.0, BlockKind::Audio(AudioBlock { file: "clips/riser.wav".into(), ..Default::default() })),
+            block(1, 0.0, 16.0, midi("clips/beat.mid", "808 Kit")),
+            block(2, 12.0, 4.0, BlockKind::Audio(audio("clips/riser.wav"))),
         ],
         ..Default::default()
     };
     let chorus = Timeline {
-        blocks: vec![block(0, 0.0, 0.0, preset_block("Juno Pad")), block(1, 0.0, 16.0, midi("clips/beat.mid", "808"))],
+        blocks: vec![
+            block(0, 0.0, 0.0, preset_block("Juno Pad")),
+            block(1, 0.0, 16.0, midi("clips/beat.mid", "808 Kit")),
+        ],
         ..Default::default()
     };
     night.scenes.insert("VERSE".into(), verse);
@@ -163,7 +184,18 @@ pub fn project(root: &Path) -> Project {
         block(1, 48.0, 0.0, BlockKind::Scene("CHORUS".into())),
         // Ritardando over the last two bars.
         block(0, 56.0, 0.0, tempo(&[(0.0, 96.0, [4, 4]), (8.0, 76.0, [4, 4])])),
-        block(2, 64.0, 4.0, midi("clips/fill.mid", "808")),
+        block(2, 64.0, 4.0, midi("clips/fill.mid", "808 Kit")),
+        block(
+            3,
+            0.0,
+            BACKING_BEATS,
+            BlockKind::Audio(AudioBlock {
+                fade_in: Fade { len: 2.0, bend: 0.0 },
+                fade_out: Fade { len: 4.0, bend: 0.0 },
+                warp: Warp { on: true, bpm: BACKING_BPM, ..Default::default() },
+                ..audio(BACKING)
+            }),
+        ),
     ];
     p.songs.insert("Night Drive".into(), night);
 
@@ -192,9 +224,48 @@ pub fn write(root: &Path) -> Result<(), String> {
     let clips = root.join("clips");
     std::fs::create_dir_all(&clips).map_err(|e| e.to_string())?;
     std::fs::write(clips.join("riser.wav"), riser()?).map_err(|e| e.to_string())?;
+    std::fs::write(root.join(BACKING), backing()?).map_err(|e| e.to_string())?;
     std::fs::write(clips.join("beat.mid"), beat(false)?).map_err(|e| e.to_string())?;
     std::fs::write(clips.join("fill.mid"), beat(true)?).map_err(|e| e.to_string())?;
+    std::fs::write(clips.join("chords.mid"), chords()?).map_err(|e| e.to_string())?;
     Ok(())
+}
+
+/// A pad over a pulse, mono, as long as the song: Am, F, C, G.
+fn backing() -> Result<Vec<u8>, String> {
+    let sr = 22_050u32;
+    let beat = 60.0 / BACKING_BPM;
+    let n = (f64::from(sr) * beat * BACKING_BEATS) as usize;
+    let mut buf = soundcraft_audio_io::AudioBuffer::new(sr, 1, n);
+    let roots = [110.0f64, 87.31, 130.81, 98.0];
+    for (i, s) in buf.channels.iter_mut().flatten().enumerate() {
+        let t = i as f64 / f64::from(sr);
+        let at = t / beat;
+        let root = roots.get(((at / 8.0) as usize) % 4).copied().unwrap_or(110.0);
+        let pad: f64 = [1.0, 1.5, 2.0].iter().map(|h| (std::f64::consts::TAU * root * h * t).sin()).sum();
+        let hit = at.fract() * beat;
+        let pulse = (std::f64::consts::TAU * 55.0 * hit).sin() * (-hit * 14.0).exp();
+        *s = (pad * 0.12 + pulse * 0.5) as f32;
+    }
+    soundcraft_audio_io::encode(&buf, &soundcraft_audio_io::EncodeOptions::default()).map_err(|e| e.to_string())
+}
+
+/// Two bars of triads: Am, F, C, G.
+fn chords() -> Result<Vec<u8>, String> {
+    let q = i64::from(soundcraft_midi::PPQ);
+    let bars: [(i64, [u8; 3], u8); 4] =
+        [(0, [57, 60, 64], 90), (2, [53, 57, 60], 84), (4, [60, 64, 67], 96), (6, [55, 59, 62], 70)];
+    let mut notes = Vec::new();
+    for (beat, pitches, velocity) in bars {
+        for pitch in pitches {
+            let (start, length) = (beat * q, 2 * q);
+            notes.push(Note { pitch, velocity, release_velocity: 64, channel: 0, start, length });
+        }
+    }
+    let mut seq = Sequence { notes, ctrls: Vec::new() };
+    seq.sort();
+    let smf = Smf { format: 1, tracks: vec![SmfTrack { name: "Chords".into(), sequence: seq }], ..Default::default() };
+    soundcraft_midi::write_smf(&smf).map_err(|e| e.to_string())
 }
 
 /// A 2.5 s noise sweep with a rising tone.

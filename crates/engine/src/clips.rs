@@ -36,6 +36,28 @@ pub struct MidiClip {
     pub beats: f64,
 }
 
+impl MidiClip {
+    /// `base` (controllers and all) with its notes replaced by `notes`.
+    pub fn with_notes(base: Option<&MidiClip>, notes: &[backline_model::Note]) -> MidiClip {
+        let is_note = |m: &[u8; 3]| matches!(m[0] & 0xF0, 0x80 | 0x90);
+        let mut events: Vec<(f64, [u8; 3])> =
+            base.map(|c| c.events.iter().filter(|e| !is_note(&e.1)).copied().collect()).unwrap_or_default();
+        for n in notes {
+            let ch = n.channel & 15;
+            events.push((n.start, [0x90 | ch, n.pitch & 127, n.velocity.clamp(1, 127)]));
+            events.push((n.start + n.len, [0x80 | ch, n.pitch & 127, 0]));
+        }
+        sort(&mut events);
+        let beats = events.last().map_or(0.0, |e| e.0);
+        MidiClip { events, beats }
+    }
+}
+
+/// Note-offs before note-ons at the same time.
+fn sort(events: &mut [(f64, [u8; 3])]) {
+    events.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1[0] & 0xF0 == 0x90).cmp(&(b.1[0] & 0xF0 == 0x90))));
+}
+
 /// Biggest audio file we decode, in bytes.
 const MAX_FILE: u64 = 1 << 30;
 
@@ -82,10 +104,15 @@ pub fn load_midi(path: &Path) -> Result<MidiClip, String> {
             events.push((c.tick as f64 / ppq, msg));
         }
     }
-    // Note-offs before note-ons at the same time.
-    events.sort_by(|a, b| a.0.total_cmp(&b.0).then((a.1[0] & 0xF0 == 0x90).cmp(&(b.1[0] & 0xF0 == 0x90))));
+    sort(&mut events);
     let beats = events.last().map_or(0.0, |e| e.0);
     Ok(MidiClip { events, beats })
+}
+
+/// Attacks in a clip, in seconds, in order.
+pub fn transients(clip: &AudioClip) -> Vec<f64> {
+    let hits = soundcraft_dsp::offline::detect_transients(&clip.channels, clip.sample_rate as f32, 0.5);
+    hits.into_iter().map(|h| h as f64 / clip.sample_rate.max(1.0)).collect()
 }
 
 /// Clips by absolute path; failures are cached too until [`Clips::forget`].
