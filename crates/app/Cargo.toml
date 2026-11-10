@@ -3,6 +3,8 @@ name = "backline-app"
 description = "The application without its UI: document, undo, autosave, health checks, demo project, MCP server"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 backline-model.workspace = true

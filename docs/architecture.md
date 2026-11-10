@@ -12,9 +12,10 @@
 | `apps/backline` | Desktop binary and CLI (`mcp`, `demo`). |
 | `apps/backline-web` | WebAssembly build. |
 
-Each crate depends only on crates above it in this table. From Soundcraft (git dependency):
-`soundcraft-dsp` (effects, the `Plugin` trait), `soundcraft-clap-host`, `-vst3-host`, `-au-host`,
-`-audio-io` (audio files), `-midi` (MIDI files).
+Each crate depends only on crates above it in this table. From Soundcraft, vendored in
+[vendor/soundcraft/](../vendor/soundcraft/README.md): `soundcraft-dsp` (effects, the `Plugin`
+trait), `soundcraft-clap-host`, `-vst3-host`, `-au-host`, `-audio-io` (audio files), `-midi` (MIDI
+files).
 
 ## Data flow
 

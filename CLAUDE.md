@@ -30,6 +30,7 @@ cut the code.
 - [docs/architecture.md](docs/architecture.md) — crates, threads, real-time rules, plugin hosting.
 - [docs/mcp.md](docs/mcp.md) — the MCP server for AI agents.
 - [docs/decent-sampler.md](docs/decent-sampler.md) — Decent Sampler presets: use, ids, what plays, how it matches.
+- [docs/releasing.md](docs/releasing.md) — versions, the release command, licences.
 - [docs/roadmap.md](docs/roadmap.md) — what is missing.
 
 ## Rules
@@ -45,8 +46,13 @@ cut the code.
   do, an agent can do through MCP.
 - The UI explains nothing: no captions, hints or how-to text. If it needs explaining, the design
   failed; fix the design.
-- Soundcraft (`github.com/storytold/soundcraft`, pinned in `Cargo.toml`) provides DSP effects,
-  plugin hosts, audio and MIDI file I/O. Prefer reusing it over writing our own.
+- Soundcraft (`github.com/storytold/soundcraft`, vendored unmodified in `vendor/soundcraft/`)
+  provides DSP effects, plugin hosts, audio and MIDI file I/O. Prefer reusing it over writing our
+  own. No git dependencies: a clone must build offline once crates.io deps are fetched.
+- Licence: GPL-3.0-or-later. Dependencies must be GPL-3.0 compatible (MIT, Apache-2.0, BSD,
+  MPL-2.0, ...).
+- Commit messages are Conventional Commits (`feat(scope): ...`, `fix: ...`): releases are cut
+  from them.
 
 ## Commands
 
@@ -56,6 +62,7 @@ cargo run -p backline -- mcp PROJECT            # MCP over stdio, no window
 cargo test --workspace                          # tests never touch your settings
 cargo clippy --workspace --all-targets && cargo fmt --all
 cargo check -p backline-web --target wasm32-unknown-unknown
+cz bump                                         # release: version, CHANGELOG.md, commit, tag
 cargo run -p backline-ui --example shot -- OUT_DIR home "instruments:Juno Pad:synth" "songs:Night Drive:VERSE:1,2"
 ```
 

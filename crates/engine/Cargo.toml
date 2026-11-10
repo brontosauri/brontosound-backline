@@ -3,6 +3,8 @@ name = "backline-engine"
 description = "The realtime engine: device chains, the song sequencer, audio and MIDI I/O"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 backline-model.workspace = true

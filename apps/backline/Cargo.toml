@@ -3,6 +3,8 @@ name = "backline"
 description = "Desktop app and command line"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 backline-model.workspace = true

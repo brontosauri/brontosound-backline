@@ -3,6 +3,8 @@ name = "backline-model"
 description = "The project document: presets, songs, scenes, setlists, surfaces, settings, and their files"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 serde.workspace = true

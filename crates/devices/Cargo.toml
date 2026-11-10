@@ -3,6 +3,8 @@ name = "backline-devices"
 description = "Instruments, MIDI effects and audio effects: the built-ins and the plugin hosts behind one registry"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 [dependencies]
 soundcraft-dsp.workspace = true

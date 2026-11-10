@@ -3582,7 +3582,6 @@ dependencies = [
 [[package]]
 name = "soundcraft-au-host"
 version = "0.15.0"
-source = "git+https://github.com/storytold/soundcraft?rev=7169dc492eab3d068baa05bd2b0fd303409a86ac#7169dc492eab3d068baa05bd2b0fd303409a86ac"
 dependencies = [
  "log",
  "serde",
@@ -3593,7 +3592,6 @@ dependencies = [
 [[package]]
 name = "soundcraft-audio-io"
 version = "0.15.0"
-source = "git+https://github.com/storytold/soundcraft?rev=7169dc492eab3d068baa05bd2b0fd303409a86ac#7169dc492eab3d068baa05bd2b0fd303409a86ac"
 dependencies = [
  "log",
  "serde",
@@ -3604,7 +3602,6 @@ dependencies = [
 [[package]]
 name = "soundcraft-clap-host"
 version = "0.15.0"
-source = "git+https://github.com/storytold/soundcraft?rev=7169dc492eab3d068baa05bd2b0fd303409a86ac#7169dc492eab3d068baa05bd2b0fd303409a86ac"
 dependencies = [
  "clap-sys",
  "libloading 0.9.0",
@@ -3618,7 +3615,6 @@ dependencies = [
 [[package]]
 name = "soundcraft-dsp"
 version = "0.15.0"
-source = "git+https://github.com/storytold/soundcraft?rev=7169dc492eab3d068baa05bd2b0fd303409a86ac#7169dc492eab3d068baa05bd2b0fd303409a86ac"
 dependencies = [
  "log",
  "rustfft",
@@ -3628,7 +3624,6 @@ dependencies = [
 [[package]]
 name = "soundcraft-midi"
 version = "0.15.0"
-source = "git+https://github.com/storytold/soundcraft?rev=7169dc492eab3d068baa05bd2b0fd303409a86ac#7169dc492eab3d068baa05bd2b0fd303409a86ac"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -3637,7 +3632,6 @@ dependencies = [
 [[package]]
 name = "soundcraft-vst3-host"
 version = "0.15.0"
-source = "git+https://github.com/storytold/soundcraft?rev=7169dc492eab3d068baa05bd2b0fd303409a86ac#7169dc492eab3d068baa05bd2b0fd303409a86ac"
 dependencies = [
  "libloading 0.9.0",
  "log",

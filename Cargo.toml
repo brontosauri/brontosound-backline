@@ -1,11 +1,14 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "apps/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/brontosauri/brontosound-backline"
 
 [workspace.dependencies]
 backline-model = { path = "crates/model" }
@@ -14,13 +17,13 @@ backline-engine = { path = "crates/engine" }
 backline-app = { path = "crates/app" }
 backline-ui = { path = "crates/ui" }
 
-# Soundcraft (sibling app, MIT OR Apache-2.0): DSP plugins, plugin hosts, audio and MIDI files.
-soundcraft-dsp = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
-soundcraft-clap-host = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
-soundcraft-vst3-host = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
-soundcraft-au-host = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
-soundcraft-audio-io = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
-soundcraft-midi = { git = "https://github.com/storytold/soundcraft", rev = "7169dc492eab3d068baa05bd2b0fd303409a86ac" }
+# Soundcraft (MIT OR Apache-2.0), vendored: DSP effects, plugin hosts, audio and MIDI files.
+soundcraft-dsp = { path = "vendor/soundcraft/crates/dsp" }
+soundcraft-clap-host = { path = "vendor/soundcraft/crates/clap-host" }
+soundcraft-vst3-host = { path = "vendor/soundcraft/crates/vst3-host" }
+soundcraft-au-host = { path = "vendor/soundcraft/crates/au-host" }
+soundcraft-audio-io = { path = "vendor/soundcraft/crates/audio-io" }
+soundcraft-midi = { path = "vendor/soundcraft/crates/midi" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

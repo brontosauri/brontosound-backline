@@ -28,4 +28,9 @@ Web: `cd apps/backline-web && trunk serve --release`.
 
 [Concepts](docs/concepts.md) · [Song editor](docs/song-editor.md) · [Project format](docs/project-format.md) ·
 [Architecture](docs/architecture.md) · [MCP](docs/mcp.md) · [Decent Sampler](docs/decent-sampler.md) ·
-[Roadmap](docs/roadmap.md)
+[Releasing](docs/releasing.md) · [Roadmap](docs/roadmap.md)
+
+## License
+
+GPL-3.0-or-later ([LICENSE](LICENSE)). [vendor/soundcraft/](vendor/soundcraft/README.md) is
+Soundcraft's code, MIT OR Apache-2.0.

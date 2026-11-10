@@ -3,6 +3,8 @@ name = "backline-web"
 description = "The app in the browser (WebAssembly)"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
+repository.workspace = true
 
 publish = false
 
