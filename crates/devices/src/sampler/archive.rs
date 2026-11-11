@@ -1,4 +1,4 @@
-//! `.dslibrary` files: zip archives of presets and samples, read in place. A path inside one
+//! Library archives (Decent Sampler's `.dslibrary`): zip files of presets and samples, read in place. A path inside one
 //! reads like a folder (`Lib.dslibrary/Samples/a.flac`); stored entries are read straight from
 //! the archive, so their samples stream like any file; compressed entries are inflated.
 

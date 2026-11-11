@@ -21,7 +21,7 @@ The HTTP endpoint listens on 127.0.0.1 only; the port and on/off switch are in S
 | `read_file` | A document's JSON, a MIDI clip's notes, or an audio clip's length and tempo. |
 | `write_file` | Create or replace a document, or a MIDI clip's notes. Validated, applied live, saved. |
 | `delete_file` | Delete a document. |
-| `list_devices` | Built-in and scanned devices, and Decent Sampler presets, by kind. |
+| `list_devices` | Built-in and scanned devices, and sampler presets (Decent Sampler, SFZ), by kind. |
 | `describe_device` | Parameter ids, ranges, defaults, units, choices. |
 | `set_param` | One parameter of one device, live. |
 | `play_notes` | Play notes through a preset so the musician hears it. |

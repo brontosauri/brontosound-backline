@@ -5,7 +5,7 @@
 | Crate | Role |
 |---|---|
 | `backline-model` | The document: types, JSON files, scenes, tempo map, timeline edits. No audio. |
-| `backline-devices` | One registry for every device: our instruments and MIDI effects, Soundcraft's effects, external plugins. |
+| `backline-devices` | One registry for every device: our instruments and MIDI effects, the sampler, Soundcraft's effects, external plugins. |
 | `backline-engine` | Realtime engine: chains, sequencer, audio (cpal) and MIDI (midir) I/O, note edits. |
 | `backline-app` | The app without UI: undo, autosave, file watching, health checks, demo project, MCP server. |
 | `backline-ui` | The egui UI. `theme.rs` is the design system: colors, shapes, Archivo (`fonts/`, OFL). |
@@ -16,6 +16,20 @@ Each crate depends only on crates above it in this table. From Soundcraft, vendo
 [vendor/soundcraft/](../vendor/soundcraft/README.md): `soundcraft-dsp` (effects, the `Plugin`
 trait), `soundcraft-clap-host`, `-vst3-host`, `-au-host`, `-audio-io` (audio files), `-midi` (MIDI
 files).
+
+## Sampler
+
+`crates/devices/src/sampler/` plays sample libraries. One module per format, each faithful to its
+reference player and holding everything that shapes its sound:
+
+| Module | Format | Reference |
+|---|---|---|
+| `decent/` | Decent Sampler `.dspreset` | Decent Sampler 1.40 ([decent-sampler.md](decent-sampler.md)) |
+| `sfz/` | SFZ `.sfz` | Plogue Sforzando 1.982, the ARIA engine ([sfz.md](sfz.md)) |
+
+Engines share only what cannot change a sound: the registry (`mod.rs`: library folders, ids,
+listing, parsed presets) and sample reading (`disk.rs`, `flac.rs`, `archive.rs`). A new format is
+a new module plus its entries in `Format`.
 
 ## Data flow
 
@@ -52,9 +66,9 @@ where the tempo is the file's own.
   still work.
 - **MIDI in**: midir callbacks push messages to the audio thread. **MIDI out**: a thread sends
   what MIDI players produce.
-- **Decent Sampler disk** (`ds-disk`): loads sample heads and streams the rest into each
-  voice's ring buffer; voices and the thread share only atomics. It also builds convolution
-  engines, which the audio thread swaps in through a lock it never waits on.
+- **Sampler disk** (`sampler-disk`): loads sample heads and streams the rest into each
+  voice's ring buffer; voices and the thread share only atomics. It also builds Decent Sampler's
+  convolution engines, which the audio thread swaps in through a lock it never waits on.
 
 ## Plugins
 

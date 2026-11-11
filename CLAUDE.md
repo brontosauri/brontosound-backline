@@ -30,6 +30,7 @@ cut the code.
 - [docs/architecture.md](docs/architecture.md) — crates, threads, real-time rules, plugin hosting.
 - [docs/mcp.md](docs/mcp.md) — the MCP server for AI agents.
 - [docs/decent-sampler.md](docs/decent-sampler.md) — Decent Sampler presets: use, ids, what plays, how it matches.
+- [docs/sfz.md](docs/sfz.md) — SFZ instruments (the ARIA engine): use, ids, locked libraries, what plays, how it matches.
 - [docs/releasing.md](docs/releasing.md) — versions, the release command, licences.
 - [docs/roadmap.md](docs/roadmap.md) — what is missing.
 

@@ -7,7 +7,7 @@ scenes and setlists, checked before the show and hands-off on stage.
   the setlist, with what to fix in plain words; then go live.
 - **Patches**: chains of instruments and effects, with layers and keyboard splits. Pick the
   few settings that matter as *controls* and put them on a virtual control surface. Decent
-  Sampler libraries play natively.
+  Sampler and SFZ libraries play natively.
 - **Songs**: a timeline of blocks (patch changes, audio clips, MIDI clips, tempo, scenes), edited
   like in a DAW, by mouse or touch. Scenes are reusable pieces of a song: edit a verse once, every
   verse follows.
@@ -27,7 +27,7 @@ Web: `cd apps/backline-web && trunk serve --release`.
 ## Docs
 
 [Concepts](docs/concepts.md) · [Song editor](docs/song-editor.md) · [Project format](docs/project-format.md) ·
-[Architecture](docs/architecture.md) · [MCP](docs/mcp.md) · [Decent Sampler](docs/decent-sampler.md) ·
+[Architecture](docs/architecture.md) · [MCP](docs/mcp.md) · [Decent Sampler](docs/decent-sampler.md) · [SFZ](docs/sfz.md) ·
 [Releasing](docs/releasing.md) · [Roadmap](docs/roadmap.md)
 
 ## License

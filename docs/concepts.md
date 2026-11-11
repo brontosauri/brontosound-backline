@@ -12,8 +12,8 @@
 
 Built-in instruments: Mono Synth (three oscillators, ladder filter), 808 Kit (synthesized drum
 machine on the General MIDI drum map), Stage Piano (additive piano), plus Soundcraft's
-Subtractive Synth, Drum Synth and Sampler. Decent Sampler presets in your library folders play as
-instruments too ([Decent Sampler](decent-sampler.md)). Built-in MIDI effects: Transpose, Velocity, Chord,
+Subtractive Synth, Drum Synth and Sampler. Decent Sampler presets and SFZ files in your library folders play as
+instruments too ([Decent Sampler](decent-sampler.md), [SFZ](sfz.md)). Built-in MIDI effects: Transpose, Velocity, Chord,
 Arpeggiator. Audio effects come from Soundcraft (EQ, dynamics, reverbs, delays, modulation...).
 External plugins: CLAP, VST3, Audio Units.
 
@@ -34,7 +34,7 @@ A **meter** sits on every cable of a patch: on MIDI, the velocity of the last no
 any message; on audio, left and right level from −60 to 0 dB, and at the output an over light.
 
 **Library**: patch files outside `presets/`, anywhere in the project folder or in folders added
-to Files, and Decent Sampler presets. A click plays one; a double-click (or Enter) copies it into
+to Files, and sampler presets (Decent Sampler, SFZ). A click plays one; a double-click (or Enter) copies it into
 the show and opens the copy, as does dragging it onto the patch strip. The library itself is
 never changed.
 

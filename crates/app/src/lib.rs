@@ -317,7 +317,7 @@ impl App {
         let mut roots: Vec<PathBuf> =
             Some(self.project.root.clone()).filter(|r| !r.as_os_str().is_empty()).into_iter().collect();
         roots.extend(self.settings.library_folders.iter().cloned());
-        backline_devices::decent::set_roots(roots);
+        backline_devices::sampler::set_roots(roots);
         let focus = self.ui.song.as_deref().map(|s| (s, self.ui.scene.as_deref()));
         self.engine.sync(&self.project, &self.settings, focus);
         let audition = match (self.ui.page, &self.ui.preset) {

@@ -66,10 +66,10 @@ fn loads(id: &str, externals: &[backline_devices::Entry]) -> bool {
 
 /// A device's name for musicians.
 fn device_name(id: &str) -> String {
-    match id.strip_prefix(backline_devices::decent::ID_PREFIX) {
-        Some(path) => std::path::Path::new(path).file_stem().map_or(path.into(), |s| s.to_string_lossy().into_owned()),
-        None => backline_devices::entry_of(id).map_or_else(|| id.to_string(), |e| e.name),
+    if backline_devices::sampler::is_id(id) {
+        return backline_devices::sampler::name_of(id);
     }
+    backline_devices::entry_of(id).map_or_else(|| id.to_string(), |e| e.name)
 }
 
 /// What the setlist uses.
@@ -376,7 +376,7 @@ pub(crate) fn check(app: &mut App) -> Health {
     let mut working = 0;
     for id in &used_plugins {
         let found = loads(id, &externals);
-        if id.starts_with(backline_devices::decent::ID_PREFIX) {
+        if backline_devices::sampler::is_id(id) {
             let name = device_name(id);
             if !found {
                 h.fail(
@@ -387,7 +387,7 @@ pub(crate) fn check(app: &mut App) -> Health {
                 continue;
             }
             working += 1;
-            let s = backline_devices::decent::samples(id);
+            let s = backline_devices::sampler::samples(id);
             if s.loading > 0 {
                 h.fail(
                     format!("{name} is still loading its samples ({} of {} to go)", s.loading, s.total),

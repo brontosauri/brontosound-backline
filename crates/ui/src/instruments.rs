@@ -258,8 +258,8 @@ fn problem(app: &App, name: &str) -> Option<String> {
         if let Some(plugin) = s.plugin() {
             if backline_devices::kind(plugin).is_none() {
                 out = Some("Device missing".to_string());
-            } else if plugin.starts_with(backline_devices::decent::ID_PREFIX)
-                && !backline_devices::decent::samples(plugin).failed.is_empty()
+            } else if backline_devices::sampler::is_id(plugin)
+                && !backline_devices::sampler::samples(plugin).failed.is_empty()
             {
                 out = Some("Samples missing".to_string());
             }

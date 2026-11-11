@@ -236,7 +236,7 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
             let kind = args.get("kind").and_then(Value::as_str);
             let mut all = backline_devices::builtins();
             all.extend(backline_devices::external());
-            all.extend(backline_devices::decent::entries());
+            all.extend(backline_devices::sampler::entries());
             let all: Vec<_> = all
                 .into_iter()
                 .filter(|e| {

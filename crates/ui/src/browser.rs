@@ -330,8 +330,11 @@ pub(crate) fn stem(path: &Path) -> String {
 /// What a file outside the show adds to it: a patch file's patch, or a sampler preset in a
 /// patch of its own.
 fn as_patch(path: &Path) -> Option<Preset> {
-    if backline_devices::decent::is_preset(&path.file_name()?.to_string_lossy()) {
-        let id = backline_devices::decent::id_of(path);
+    if backline_devices::sampler::is_preset(&path.file_name()?.to_string_lossy()) {
+        if backline_devices::sampler::locked(path) {
+            return None;
+        }
+        let id = backline_devices::sampler::id_of(path);
         return Some(Preset { chain: vec![crate::chain::device_slot(&id)], ..Default::default() });
     }
     crate::chain::read_patch(&path.to_string_lossy())
@@ -344,9 +347,10 @@ pub(crate) fn as_new_patch(app: &App, d: &Drag) -> Option<(String, Preset)> {
         Drag::Preset(n) => Some((n.clone(), app.project.presets.get(n)?.clone())),
         Drag::PatchFile(p) => Some((stem(Path::new(p)), crate::chain::read_patch(p)?)),
         Drag::Device(id) => {
-            let name = match id.strip_prefix(backline_devices::decent::ID_PREFIX) {
-                Some(path) => stem(Path::new(path)),
-                None => backline_devices::info(id).map_or_else(|| id.clone(), |i| i.name.to_string()),
+            let name = if backline_devices::sampler::is_id(id) {
+                backline_devices::sampler::name_of(id)
+            } else {
+                backline_devices::info(id).map_or_else(|| id.clone(), |i| i.name.to_string())
             };
             Some((name, Preset { chain: vec![crate::chain::device_slot(id)], ..Default::default() }))
         }
@@ -1026,7 +1030,10 @@ fn is_patch_file(p: &Path) -> bool {
 fn shows(f: Filter, path: &Path, name: &str) -> bool {
     match f {
         Filter::All => true,
-        Filter::Patches => backline_devices::decent::is_preset(name) || is_patch_file(path),
+        Filter::Patches => {
+            (backline_devices::sampler::is_preset(name) && !backline_devices::sampler::hidden(path))
+                || is_patch_file(path)
+        }
         Filter::Clips => backline_app::is_clip(name),
         Filter::Songs => false,
     }
@@ -1069,8 +1076,8 @@ fn has_match(dir: &Path, f: Filter, q: &str, depth: usize) -> bool {
         if p.is_dir() {
             return has_match(&p, f, q, depth + 1);
         }
-        if backline_devices::decent::is_library(&name) && matches!(f, Filter::All | Filter::Patches) {
-            return backline_devices::decent::in_library(&p)
+        if backline_devices::sampler::is_library(&name) && matches!(f, Filter::All | Filter::Patches) {
+            return backline_devices::sampler::in_library(&p)
                 .iter()
                 .any(|x| q.is_empty() || x.to_string_lossy().to_lowercase().contains(q));
         }
@@ -1092,7 +1099,7 @@ fn file_look(path: &Path) -> Option<(Icon, Signal)> {
     look
 }
 
-/// Files of a library folder: clips drag into songs; patches and Decent Sampler presets onto
+/// Files of a library folder: clips drag into songs; patches and sampler presets onto
 /// chains and the patch strip.
 fn library(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, depth: usize, f: Filter, q: &str) {
     let hit = |s: &str| q.is_empty() || s.to_lowercase().contains(q);
@@ -1115,12 +1122,14 @@ fn library(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, depth: usize, f
                     library(ui, app, v, &p, depth + 1, f, q);
                 }
             }
-        } else if backline_devices::decent::is_preset(&name) && hit(&name) && shows(f, &p, &name) {
-            preset_row(ui, app, v, depth, &p);
-        } else if backline_devices::decent::is_library(&name) && matches!(f, Filter::All | Filter::Patches) {
+        } else if backline_devices::sampler::is_preset(&name) {
+            if hit(&name) && shows(f, &p, &name) && !backline_devices::sampler::hidden(&p) {
+                preset_row(ui, app, v, depth, &p);
+            }
+        } else if backline_devices::sampler::is_library(&name) && matches!(f, Filter::All | Filter::Patches) {
             let key = p.display().to_string();
             if folder_row(ui, v, &key, false, depth, Icon::Folder, theme::TEXT2, &name, "", false).1 {
-                for preset in backline_devices::decent::in_library(&p) {
+                for preset in backline_devices::sampler::in_library(&p) {
                     let shown = preset.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if hit(&shown) {
                         preset_row(ui, app, v, depth + 1, &preset);
@@ -1369,9 +1378,35 @@ fn file_keys(ctx: &egui::Context, app: &mut App, v: &mut View) {
     }
 }
 
-/// A Decent Sampler preset: an instrument to drag onto a chain; a click plays it.
+/// A sampler preset: an instrument to drag onto a chain; a click plays it. An encrypted one is
+/// locked: it only says why it can't load.
 fn preset_row(ui: &mut Ui, app: &mut App, v: &mut View, depth: usize, path: &Path) {
-    let id = backline_devices::decent::id_of(path);
+    if backline_devices::sampler::locked(path) {
+        v.rows.push(Row::File(path.to_path_buf(), depth));
+        let on = v.file.as_deref() == Some(path);
+        let (name, sig) = (stem(path), theme::INSTRUMENT);
+        let r = row(
+            ui,
+            true,
+            depth,
+            None,
+            Icon::Lock,
+            Some(sig.tile),
+            theme::TEXT3,
+            &name,
+            "Locked",
+            theme::TEXT3,
+            false,
+            false,
+            on,
+        );
+        if r.clicked() || r.double_clicked() {
+            select_row(v, path);
+            app.message = Some(backline_devices::sampler::sfz::locked_message());
+        }
+        return;
+    }
+    let id = backline_devices::sampler::id_of(path);
     let meta = match &v.preview {
         Some(p) if p.key.is_none() && p.waits.contains(&id) => match p.loaded() {
             Some(f) => format!("Loading {:.0}%", f * 100.0),
@@ -1409,7 +1444,7 @@ impl Preview {
     fn loaded(&self) -> Option<f32> {
         let (mut total, mut loading) = (0, 0);
         for id in &self.waits {
-            let s = backline_devices::decent::samples(id);
+            let s = backline_devices::sampler::samples(id);
             (total, loading) = (total + s.total, loading + s.loading);
         }
         (loading > 0).then(|| (total - loading) as f32 / total.max(1) as f32)
@@ -1520,7 +1555,7 @@ fn listen(
     stop(app, v);
     let mut waits = Vec::new();
     backline_model::walk(&patch.chain, &mut |s| {
-        waits.extend(s.plugin().filter(|p| p.starts_with(backline_devices::decent::ID_PREFIX)).map(String::from));
+        waits.extend(s.plugin().filter(|p| backline_devices::sampler::is_id(p)).map(String::from));
     });
     if through.is_none() {
         app.engine.preview(&app.project, &app.settings, Some(patch));

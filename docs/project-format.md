@@ -47,7 +47,7 @@ A slot has an `id` (unique in the preset) and one of `plugin` (+ `params`, `stat
 `name` saying which patch it was copied from). Param values are in the device's units (Hz, ms, dB...); `describe_device` (MCP) lists
 them. `state` is an external plugin's opaque state, base64. Plugin ids: built-ins by name
 (`mono_synth`), external ones as `clap:<id>`, `vst3:<class id>`, `au:<type>:<sub>:<maker>`,
-Decent Sampler presets as `ds:<path>` relative to the project or a library folder.
+Decent Sampler presets as `ds:<path>` and SFZ files as `sfz:<path>`, relative to the project or a library folder.
 
 ## Timeline (song and scene)
 

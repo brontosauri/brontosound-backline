@@ -1,13 +1,12 @@
-//! Sample files: the first frames of each file live in memory (the *head*), the rest streams
-//! from disk while a note plays, like Decent Sampler does. WAV, AIFF and FLAC stream; files
+//! Sample files, for every sampler engine: the first frames of each file live in memory (the
+//! *head*), the rest streams from disk while a note plays. WAV, AIFF and FLAC stream; files
 //! that loop or are short, and other formats, load whole.
 //!
 //! One background thread does all file reading. Voices on the audio thread talk to it through
 //! atomics only: a voice asks for frames from its [`Slot`], the thread fills the slot's ring. It
-//! also builds the convolution engines (`conv`).
+//! also runs what engines hand it as [`Tend`] (Decent Sampler's convolution engines).
 
 use super::archive::{self, Opened, Region};
-use super::conv::{self, IrSlot};
 use super::flac::{Flac, is_flac};
 use std::collections::HashMap;
 use std::io::{Cursor, Read, Seek, SeekFrom};
@@ -17,7 +16,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-/// Frames kept in memory from where a zone starts (Decent Sampler keeps 32768).
+/// Frames kept in memory from where a zone starts (Decent Sampler keeps 32768; ARIA's default
+/// pre-caching is 32 kB).
 pub(crate) const HEAD: u64 = 32_768;
 /// Frames in a voice's stream ring.
 pub(crate) const RING: u64 = 16_384;
@@ -246,8 +246,8 @@ impl Loaded {
     }
 }
 
-/// One sample file, shared by every instrument that plays it. Its path may run through a
-/// `.dslibrary` archive.
+/// One sample file, shared by every instrument that plays it. Its path may run through an
+/// archive.
 pub(crate) struct SampleFile {
     pub path: PathBuf,
     /// Frames to keep in memory, unless it loads whole.
@@ -418,22 +418,26 @@ impl Slot {
     }
 }
 
-/// An instrument's files, one stream slot per voice and one engine slot per convolution effect.
+/// Work an engine wants done on the disk thread. Returns whether it did something.
+pub(crate) trait Tend: Send + Sync {
+    fn tend(&self, files: &[Arc<SampleFile>]) -> bool;
+}
+
+/// An instrument's files, one stream slot per voice, and what the disk thread tends for it.
 pub(crate) struct Pool {
     /// Unique for the life of the program: names the pool's decoders on the disk thread.
     id: u64,
     pub files: Vec<Arc<SampleFile>>,
     pub slots: Vec<Slot>,
-    pub irs: Vec<Arc<IrSlot>>,
+    pub tended: Vec<Arc<dyn Tend>>,
 }
 
 impl Pool {
-    pub(crate) fn new(files: Vec<Arc<SampleFile>>, voices: usize, irs: usize) -> Arc<Pool> {
+    pub(crate) fn new(files: Vec<Arc<SampleFile>>, voices: usize, tended: Vec<Arc<dyn Tend>>) -> Arc<Pool> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let streams = files.iter().any(|f| !f.whole);
         let slots = if streams { (0..voices).map(|_| Slot::new()).collect() } else { Vec::new() };
-        let irs = (0..irs).map(|_| Arc::new(IrSlot::default())).collect();
-        let pool = Arc::new(Pool { id: NEXT.fetch_add(1, Ordering::Relaxed), files, slots, irs });
+        let pool = Arc::new(Pool { id: NEXT.fetch_add(1, Ordering::Relaxed), files, slots, tended });
         let d = disk();
         lock(&d.pools).push(Arc::downgrade(&pool));
         for f in &pool.files {
@@ -456,9 +460,9 @@ impl Disk {
         let mut jobs = lock(&self.jobs);
         if jobs.is_none() {
             let (tx, rx) = channel();
-            match std::thread::Builder::new().name("ds-disk".into()).spawn(move || run(rx)) {
+            match std::thread::Builder::new().name("sampler-disk".into()).spawn(move || run(rx)) {
                 Ok(_) => *jobs = Some(tx),
-                Err(e) => log::warn!("decent sampler: no disk thread: {e}"),
+                Err(e) => log::warn!("sampler: no disk thread: {e}"),
             }
         }
         match jobs.as_ref() {
@@ -523,8 +527,8 @@ fn run(jobs: Receiver<Arc<SampleFile>>) {
             for (i, slot) in pool.slots.iter().enumerate() {
                 busy |= feed(slot, (pool.id, i), pool, &mut readers);
             }
-            for ir in &pool.irs {
-                busy |= conv::tend(ir, &pool.files);
+            for t in &pool.tended {
+                busy |= t.tend(&pool.files);
             }
         }
         readers.flac.retain(|(id, _), _| pools.iter().any(|p| p.id == *id));
@@ -542,7 +546,7 @@ fn run(jobs: Receiver<Arc<SampleFile>>) {
                 if f.data.get().is_none() {
                     let r = f.load();
                     if let Err(e) = &r {
-                        log::warn!("decent sampler: {e}");
+                        log::warn!("sampler: {e}");
                     }
                     let _ = f.data.set(r);
                 }
@@ -618,7 +622,7 @@ fn feed(slot: &Slot, key: (u64, usize), pool: &Pool, readers: &mut Readers) -> b
             Ok(g) if g > 0 => g,
             Ok(_) => return did,
             Err(e) => {
-                log::warn!("decent sampler: {}: {e}", file.path.display());
+                log::warn!("sampler: {}: {e}", file.path.display());
                 return did;
             }
         };
@@ -643,7 +647,7 @@ fn feed(slot: &Slot, key: (u64, usize), pool: &Pool, readers: &mut Readers) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::decent::tests::wav;
+    use crate::sampler::testing::wav;
 
     #[test]
     fn reads_wav_headers_and_frames() {
@@ -677,7 +681,7 @@ mod tests {
         let p = dir.join("long.wav");
         wav(&p, 1, 32, &frames, None);
         let f = file(&p, HEAD, false, false);
-        let pool = Pool::new(vec![f], 1, 0);
+        let pool = Pool::new(vec![f], 1, Vec::new());
         let slot = pool.slots.first().unwrap();
         let wait = |cond: &dyn Fn() -> bool| {
             for _ in 0..2000 {

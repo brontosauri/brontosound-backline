@@ -447,35 +447,7 @@ fn escape_ampersands(xml: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(out)
 }
 
-/// `path` from the preset's folder, with `\` as a separator and letter case forgiven, so
-/// presets made on Windows and macOS play here.
-pub(crate) fn resolve(dir: &Path, path: &str) -> PathBuf {
-    let rel = path.trim().replace('\\', "/");
-    let joined = if Path::new(&rel).is_absolute() { PathBuf::from(&rel) } else { dir.join(&rel) };
-    if joined.exists() {
-        return joined;
-    }
-    let mut at = if Path::new(&rel).is_absolute() { PathBuf::from("/") } else { dir.to_path_buf() };
-    for part in rel.split('/').filter(|p| !p.is_empty() && *p != ".") {
-        let exact = at.join(part);
-        if exact.exists() || part == ".." {
-            at = exact;
-            continue;
-        }
-        let lower = part.to_lowercase();
-        let found = std::fs::read_dir(&at)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .find(|e| e.file_name().to_string_lossy().to_lowercase() == lower)
-            .map(|e| e.path());
-        match found {
-            Some(p) => at = p,
-            None => return joined,
-        }
-    }
-    at
-}
+use crate::sampler::resolve_in as resolve;
 
 /// Parses a preset whose sample paths are relative to `dir`.
 pub(crate) fn parse(xml: &str, dir: &Path) -> Result<Program, String> {

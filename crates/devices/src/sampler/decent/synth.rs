@@ -7,11 +7,12 @@
 //! group's volume; the instrument bus runs the instrument's effects, then `<groups>` volume, then
 //! the limiter.
 
-use super::disk::{Loaded, Pool, Slot};
+use super::conv::IrSlot;
 use super::format::{Binding, Env, Program, SeqMode, Stage, Target, Trigger, Zone};
 use super::fx::{Fx, Kind as FxKind, Limiter, Param as FxParam};
 use super::osc::{Pluck, Wave};
 use crate::common::{Events, Rng, Synth, run, sane_rate};
+use crate::sampler::disk::{Loaded, Pool, Slot};
 use soundcraft_dsp::{Plugin, PluginInfo};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
@@ -308,6 +309,8 @@ pub struct DecentSampler {
     info: &'static PluginInfo,
     prog: Arc<Program>,
     pool: Arc<Pool>,
+    /// One engine slot per convolution effect, in the order `prepare` builds the chains.
+    irs: Vec<Arc<IrSlot>>,
     sr: f32,
     max_block: usize,
     events: Events,
@@ -354,7 +357,12 @@ pub struct DecentSampler {
 }
 
 impl DecentSampler {
-    pub(crate) fn new(info: &'static PluginInfo, prog: Arc<Program>, pool: Arc<Pool>) -> DecentSampler {
+    pub(crate) fn new(
+        info: &'static PluginInfo,
+        prog: Arc<Program>,
+        pool: Arc<Pool>,
+        irs: Vec<Arc<IrSlot>>,
+    ) -> DecentSampler {
         let plucks = prog.zones.iter().any(|z| z.osc.is_some_and(|o| o.wave == Wave::Pluck));
         let mut s = DecentSampler {
             info,
@@ -375,6 +383,7 @@ impl DecentSampler {
             lfo_phase: vec![0.0; prog.lfos.len()],
             prog,
             pool,
+            irs,
             sr: 48_000.0,
             max_block: 512,
             events: Events::new(),
@@ -1045,7 +1054,7 @@ impl Plugin for DecentSampler {
         let buses = 1 + self.bus_group.len();
         self.buses = vec![vec![0.0; self.max_block]; 2 * buses];
         // Effects, each convolution with its own engine slot.
-        let mut irs = self.pool.irs.iter();
+        let mut irs = self.irs.iter();
         let first_ir = prog.files.len() as f32 + 1.0;
         let sr = self.sr;
         let mut chain = |defs: &[super::format::Effect]| -> Vec<Fx> {

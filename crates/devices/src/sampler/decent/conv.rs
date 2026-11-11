@@ -2,7 +2,7 @@
 //! partitioned convolution (JUCE's algorithm). The disk thread loads the file and builds the
 //! engine; the audio thread only swaps it in, through a lock it never waits on.
 
-use super::disk::{Loaded, SampleFile};
+use crate::sampler::disk::{Loaded, SampleFile, Tend};
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -41,6 +41,12 @@ fn lock(m: &Mutex<Swap>) -> std::sync::MutexGuard<'_, Swap> {
 
 /// The disk thread's part: frees retired engines and builds the wanted one once its file is in.
 /// True when it built one.
+impl Tend for IrSlot {
+    fn tend(&self, files: &[Arc<SampleFile>]) -> bool {
+        tend(self, files)
+    }
+}
+
 pub(crate) fn tend(slot: &IrSlot, files: &[Arc<SampleFile>]) -> bool {
     let old = lock(&slot.swap).retired.take();
     drop(old);

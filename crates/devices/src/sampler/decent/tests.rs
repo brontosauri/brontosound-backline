@@ -1,52 +1,17 @@
 //! Expected values come from the Decent Sampler plug-in, rendering the same presets
 //! (docs/decent-sampler.md).
 
-use super::disk::{HEAD, RING};
-use super::{ID_PREFIX, create, entries, id_for, resolve, samples, set_roots};
+use super::ID_PREFIX;
+use crate::sampler::disk::{HEAD, RING};
+use crate::sampler::{create, entries, id_for, resolve, samples, set_roots};
 use soundcraft_dsp::Plugin;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 /// Output of a full-scale mono sample in the middle: Decent Sampler's level times the pan law.
 const CENTER: f32 = 0.5 * 1.539_927 * std::f32::consts::FRAC_1_SQRT_2;
 
-pub(crate) fn wav(path: &Path, channels: u16, bits: u16, frames: &[f32], looped: Option<(u32, u32)>) {
-    let mut data = Vec::new();
-    for v in frames {
-        for _ in 0..channels {
-            match bits {
-                16 => data.extend(((v * 32767.0) as i16).to_le_bytes()),
-                24 => data.extend(&((v * 8_388_607.0) as i32).to_le_bytes()[..3]),
-                _ => data.extend(v.to_le_bytes()),
-            }
-        }
-    }
-    let fmt_tag: u16 = if bits == 32 { 3 } else { 1 };
-    let block = channels * bits / 8;
-    let mut body = b"WAVEfmt ".to_vec();
-    body.extend(16u32.to_le_bytes());
-    body.extend(fmt_tag.to_le_bytes());
-    body.extend(channels.to_le_bytes());
-    body.extend(48_000u32.to_le_bytes());
-    body.extend((48_000 * u32::from(block)).to_le_bytes());
-    body.extend(block.to_le_bytes());
-    body.extend(bits.to_le_bytes());
-    body.extend(b"data");
-    body.extend((data.len() as u32).to_le_bytes());
-    body.extend(&data);
-    if let Some((s, e)) = looped {
-        let mut smpl = vec![0u32; 9];
-        smpl[7] = 1;
-        smpl.extend([0, 0, s, e, 0, 0]);
-        body.extend(b"smpl");
-        body.extend(((smpl.len() * 4) as u32).to_le_bytes());
-        body.extend(smpl.iter().flat_map(|x| x.to_le_bytes()));
-    }
-    let mut out = b"RIFF".to_vec();
-    out.extend((body.len() as u32).to_le_bytes());
-    out.extend(body);
-    std::fs::write(path, out).unwrap();
-}
+pub(crate) use crate::sampler::testing::wav;
 
 /// A temporary library folder.
 struct Lib(PathBuf);
@@ -383,7 +348,7 @@ fn controls_and_midi_drive_bindings() {
           <groups><group><sample path="Samples/dc.wav" rootNote="60"/></group></groups>
           <midi><cc number="1"><binding type="amp" level="tag" identifier="t" parameter="TAG_VOLUME" translation="linear" translationOutputMin="0" translationOutputMax="1"/></cc></midi>"#,
     );
-    let info = super::info(&id).unwrap();
+    let info = crate::sampler::info(&id).unwrap();
     let ids: Vec<&str> = info.params.iter().map(|p| p.id).collect();
     assert_eq!(ids, ["level", "control_2"]);
     assert_eq!(info.params[1].choices, ["Full", "Quiet"]);
@@ -636,7 +601,7 @@ fn libraries_play_from_their_archive() {
         <group><sample path="Samples/short.wav" rootNote="62" loNote="62" hiNote="62"/></group>
       </groups></DecentSampler>"#;
     let archive = lib.0.join("Organ.dslibrary");
-    super::archive::tests::zip(
+    crate::sampler::archive::tests::zip(
         &archive,
         &[
             ("Organ/Organ.dspreset", preset, true),
