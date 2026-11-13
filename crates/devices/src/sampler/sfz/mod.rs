@@ -8,6 +8,8 @@
 //! Encrypted ARIA libraries are not played: [`locked`] tells them apart, and loading one fails.
 
 mod dsp;
+mod fx;
+mod mda;
 mod parse;
 mod region;
 mod synth;
@@ -123,6 +125,10 @@ pub(crate) fn load(path: &Path) -> Result<Program, String> {
     }
     if prog.regions.is_empty() {
         return Err(format!("{}: no regions", path.display()));
+    }
+    // The oscillators' tables are built here, not when a note first plays.
+    for r in &prog.regions {
+        let _ = dsp::Wavetable::of(r.source);
     }
     Ok(prog)
 }

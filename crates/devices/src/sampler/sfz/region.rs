@@ -2,10 +2,17 @@
 //! through `<global>`, `<master>` and `<group>`, curves, and the `<control>` settings.
 //! Defaults are ARIA's own, read from a live Sforzando region.
 
+pub(crate) use super::fx::EffectDef;
 use std::path::PathBuf;
 
 /// −ln(10^4.5): the shape of ARIA's decays and releases, an exponential that lands 90 dB down.
 pub(crate) const SHAPE: f32 = -10.361_633;
+/// Most SFZ 2 LFOs, flex envelopes and links a region keeps, and most points an envelope has (a
+/// flex envelope's, or the amplitude envelope's five stages).
+pub(crate) const MAX_POINTS: usize = 16;
+pub(crate) const MAX_LFOS: usize = 8;
+pub(crate) const MAX_EGS: usize = 8;
+pub(crate) const MAX_LINKS: usize = 32;
 
 /// A parsed instrument.
 #[derive(Debug, Default)]
@@ -30,6 +37,8 @@ pub(crate) struct Program {
     pub sostenuto_cc: u8,
     pub sustain_lo: f32,
     pub sostenuto_lo: f32,
+    /// `<effect>` sections, in the order they run.
+    pub effects: Vec<EffectDef>,
 }
 
 #[derive(Debug, Clone)]
@@ -41,12 +50,14 @@ pub(crate) struct SampleFile {
     pub loops: bool,
 }
 
-/// A controller as a parameter: its number, `label_ccN` and `set_ccN` (0..1).
+/// A controller as a parameter: its number, `label_ccN` and `set_ccN` (0..1; `set`: the file
+/// gives it).
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Control {
     pub cc: u8,
     pub label: String,
     pub default: f32,
+    pub set: bool,
 }
 
 /// 128 points mapping a controller's travel to a modulation amount.
@@ -111,9 +122,34 @@ pub(crate) enum Target {
     /// An LFO's depth (its own unit) or rate (Hz), added.
     LfoDepth(EgKind),
     LfoFreq(EgKind),
+    /// One of the region's SFZ 2 LFOs ([`Region::lfos`]): its rate (added), or at the note-on
+    /// its delay, fade-in, phase or wave.
+    LfoN(u8, LfoParam),
+    /// One of its flex envelopes ([`Region::egs`]): a point's level or time, at the note-on.
+    EgN(u8, EgParam),
+    /// The depth of one of its links ([`Region::links`]): added, multiplied for amplitude.
+    Link(u8),
     /// An equalizer band's gain (dB) or frequency (Hz), added at the note-on.
     EqGain(u8),
     EqFreq(u8),
+    /// Bit reduction and decimation, 0..1, added (their opcodes' own values count for nothing).
+    Bitred,
+    Decim,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum LfoParam {
+    Freq,
+    Delay,
+    Fade,
+    Phase,
+    Wave,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum EgParam {
+    Level(u8),
+    Time(u8),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -193,6 +229,10 @@ pub(crate) enum Source {
     File(u32),
     Sine,
     Noise,
+    /// ARIA's band-limited oscillators.
+    Saw,
+    Square,
+    Triangle,
     /// `*silence`: sounds nothing, but still turns groups off.
     Silence,
 }
@@ -209,6 +249,9 @@ pub(crate) enum FilterType {
     Peq,
     Lsh,
     Hsh,
+    /// `spl_2p`, `comb`, `pink`: ARIA has not implemented them and plays a constant-skirt
+    /// band-pass, `resonance` its bandwidth in octaves.
+    Skirt,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -303,6 +346,76 @@ pub(crate) struct Lfo {
     pub depth: f32,
 }
 
+/// One wave of an SFZ 2 LFO: ARIA's wave number, at `ratio` times the LFO's rate, scaled and
+/// offset.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LfoWave {
+    pub wave: i32,
+    pub ratio: f32,
+    pub scale: f32,
+    pub offset: f32,
+}
+
+/// An SFZ 2 LFO (`lfoN_*`): the sum of up to eight waves, after `delay`, fading in over `fade`.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct LfoN {
+    /// The N of `lfoN_`.
+    pub n: u16,
+    pub waves: [LfoWave; 8],
+    /// Waves in use.
+    pub count: u8,
+    pub freq: f32,
+    pub delay: f32,
+    pub fade: f32,
+    /// 0..1 of a period.
+    pub phase: f32,
+}
+
+impl LfoN {
+    pub(crate) fn new(n: u16) -> LfoN {
+        // ARIA's default wave is the triangle.
+        let wave = LfoWave { wave: 0, ratio: 1.0, scale: 1.0, offset: 0.0 };
+        LfoN { n, waves: [wave; 8], count: 1, freq: 0.0, delay: 0.0, fade: 0.0, phase: 0.0 }
+    }
+}
+
+/// A point of a flex envelope: the level it reaches, in `time` seconds, along `shape`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub(crate) struct EgPoint {
+    pub level: f32,
+    pub time: f32,
+    pub shape: f32,
+}
+
+/// A flex envelope (`egN_*`): points, held at `sustain` until the note is let go.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct EgN {
+    /// The N of `egN_`.
+    pub n: u16,
+    pub points: Vec<EgPoint>,
+    pub sustain: u8,
+    /// `egN_dynamic`: the segment playing follows its time's controllers.
+    pub dynamic: bool,
+    /// `egN_ampeg`: it is the amplitude envelope.
+    pub ampeg: bool,
+}
+
+/// Where a link's modulation comes from: one of the region's SFZ 2 LFOs or flex envelopes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Gen {
+    Lfo(u8),
+    Eg(u8),
+}
+
+/// An LFO's or flex envelope's hold on a target (`lfoN_pitch`, `egN_cutoff`...): `depth` in
+/// the target's unit at the generator's full value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Link {
+    pub from: Gen,
+    pub target: Target,
+    pub depth: f32,
+}
+
 /// An equalizer band.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Eq {
@@ -342,6 +455,8 @@ pub(crate) struct Region {
     pub sw_previous: Option<u8>,
     pub seq_length: u32,
     pub seq_position: u32,
+    /// `sw_vel=previous`: it plays at the previous note's velocity.
+    pub sw_vel_previous: bool,
 
     pub group: u32,
     pub off_by: Option<u32>,
@@ -356,9 +471,13 @@ pub(crate) struct Region {
 
     pub delay: f32,
     pub delay_random: f32,
-    pub offset: u64,
+    pub delay_beats: f32,
+    /// Frames, or with `offset_percent` percent of the file.
+    pub offset: f64,
+    pub offset_percent: bool,
     pub offset_random: u64,
     pub end: Option<i64>,
+    /// Plays this many times over (0: unset).
     pub count: u32,
     pub loop_mode: LoopMode,
     pub loop_start: Option<u64>,
@@ -413,6 +532,8 @@ pub(crate) struct Region {
     pub xf_cc_power: bool,
 
     pub filters: [Filter; 2],
+    /// `bitred` or `decim` is named: frames are cut to 16 bits or fewer, and held.
+    pub crush: bool,
     pub ampeg: Eg,
     /// `ampeg_dynamic`: the release time follows its controllers while it runs.
     pub ampeg_dynamic: bool,
@@ -423,6 +544,9 @@ pub(crate) struct Region {
     pub pitchlfo: Lfo,
     pub eqs: [Eq; 3],
     pub mods: Vec<Mod>,
+    pub lfos: Vec<LfoN>,
+    pub egs: Vec<EgN>,
+    pub links: Vec<Link>,
 }
 
 impl Default for Region {
@@ -445,6 +569,7 @@ impl Default for Region {
             sw_previous: None,
             seq_length: 1,
             seq_position: 1,
+            sw_vel_previous: false,
             group: 0,
             off_by: None,
             off_mode: OffMode::Fast,
@@ -457,7 +582,9 @@ impl Default for Region {
             rt_decay: 0.0,
             delay: 0.0,
             delay_random: 0.0,
-            offset: 0,
+            delay_beats: 0.0,
+            offset: 0.0,
+            offset_percent: false,
             offset_random: 0,
             end: None,
             count: 0,
@@ -502,15 +629,20 @@ impl Default for Region {
             xf_vel_power: true,
             xf_cc_power: true,
             filters: [Filter::default(); 2],
+            crush: false,
             ampeg: Eg::AMP,
             ampeg_dynamic: false,
-            fileg: Eg { decay: 0.0, release: 0.0, sustain: 100.0, ..Eg::AMP },
-            pitcheg: Eg { decay: 0.0, release: 0.0, sustain: 100.0, ..Eg::AMP },
+            // The filter and pitch envelopes default like the amplitude one (a 30 ms release).
+            fileg: Eg::AMP,
+            pitcheg: Eg::AMP,
             amplfo: Lfo::default(),
             fillfo: Lfo::default(),
             pitchlfo: Lfo::default(),
             eqs: [eq(50.0), eq(500.0), eq(5000.0)],
             mods: Vec::new(),
+            lfos: Vec::new(),
+            egs: Vec::new(),
+            links: Vec::new(),
         }
     }
 }

@@ -2,11 +2,12 @@
 //!
 //! sampler_render PRESET SCRIPT OUT.wav
 //!
-//! The script is the one the Sforzando harness plays (`sr`, `block`, `len`, then
+//! The script is the one the Sforzando harness plays (`sr`, `block`, `len`, `tempo`, then
 //! `SECONDS on KEY VEL`, `off KEY`, `cc N V`, `bend V14`, `chanaft V` lines; other lines are
 //! skipped). The output is a stereo 32-bit float WAV.
 
 use backline_devices::{Device, sampler};
+use soundcraft_dsp::Transport;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ fn main() -> Result<(), String> {
     let [_, preset, script, out] = args.as_slice() else { return Err("sampler_render PRESET SCRIPT OUT.wav".into()) };
     let preset = PathBuf::from(preset);
     let script = std::fs::read_to_string(script).map_err(|e| e.to_string())?;
-    let (mut sr, mut block, mut len) = (48_000.0f32, 512usize, 2.0f32);
+    let (mut sr, mut block, mut len, mut tempo) = (48_000.0f32, 512usize, 2.0f32, 0.0f64);
     let mut events: Vec<(f64, [u8; 3])> = Vec::new();
     for line in script.lines() {
         let line = line.split('#').next().unwrap_or_default();
@@ -25,6 +26,7 @@ fn main() -> Result<(), String> {
             Some("sr") => sr = n(1) as f32,
             Some("block") => block = n(1) as usize,
             Some("len") => len = n(1) as f32,
+            Some("tempo") => tempo = n(1),
             _ => {
                 let (b, c) = (n(2) as u8 & 127, n(3) as u8 & 127);
                 let msg = match w.get(1).copied() {
@@ -68,6 +70,18 @@ fn main() -> Result<(), String> {
             next += 1;
         }
         io.iter_mut().for_each(|c| c.iter_mut().for_each(|x| *x = 0.0));
+        if tempo > 0.0 {
+            let seconds = pos as f64 / f64::from(sr);
+            let quarters = seconds * tempo / 60.0;
+            device.set_transport(&Transport {
+                playing: true,
+                tempo,
+                seconds,
+                quarters,
+                samples: pos as i64,
+                ..Transport::default()
+            });
+        }
         device.process(&mut io, n);
         for f in 0..n {
             wav.extend(io.iter().map(|c| c.get(f).copied().unwrap_or(0.0)));

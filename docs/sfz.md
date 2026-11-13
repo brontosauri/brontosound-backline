@@ -46,13 +46,23 @@ velocity and controller modulation, `ampeg_dynamic`; SFZ 1 LFOs. Controller modu
 `_curveccN`, `_smoothccN`, `_stepccN`) of volume, amplitude, pan, width, tune, cutoff,
 resonance, delay, offset, envelope times, LFO depth and rate; the extended controllers for
 bend, aftertouch, velocity, key and chance. Sustain and sostenuto pedals. `*sine`, `*noise`,
-`*silence`.
+`*saw`, `*square`, `*triangle`, `*silence`. Flex envelopes (`egN_*`) and SFZ 2 LFOs (`lfoN_*`)
+on volume, amplitude, pan, pitch, cutoff and resonance. `count`, `direction=reverse`,
+`offset_mode`, `sw_vel`, `delay_beats`, `lobpm`/`hibpm` (the host's tempo), `bitred` and `decim`
+(moved by controllers, as in ARIA). `comb`, `pink` and `spl_2p` play as ARIA's stand-in for
+filters it lacks, a band-pass.
 
-Not played: `<effect>` and `<midi>` sections, flex envelopes (`egN_*`), SFZ 2 LFOs (`lfoN_*`),
-`loop_crossfade`, `count`, `direction=reverse`, tempo opcodes (`delay_beats`, `stop_beats`,
-`sync_*`, `lobpm`), `bitred`, `decim`, the `comb` and `pink` filters, other `*` generators,
-`output`, Scala tunings, and Sforzando's own reverb send (CC 91). MIDI channels are not told
-apart (`lochan`, `hichan`), as in Sforzando's single slot.
+Effects (`<effect>`): Plogue's Saturation (`com.Plogue.Saturation`, `.Basic`) and the MDA set
+(`com.mda.` Detune, Limiter, Overdrive, RingMod, Delay, DubDelay, Ambience, Degrade, Combo,
+Bandisto, Leslie, SubSynth, RezFilter, Dither). CC `param_offset + i` sets parameter `i`; these
+controllers are device parameters too.
+
+Not played: `<midi>` sections; the effects `com.Garritan.Ambience`, the Garritan convolvers and
+`com.mda.DX10` (a synth), skipped like an unknown effect, as ARIA does: no library at hand uses
+them. Sforzando's own reverb send (CC 91, into its Ambience) and its `.ariax` presets
+(controller values and that send). `output`, Scala tunings. MIDI channels are not told apart
+(`lochan`, `hichan`), as in Sforzando's single slot. `loop_crossfade`, `stop_beats`,
+`sync_beats`, `egN_loop` and `lfoN_smooth` change nothing in ARIA, nor here.
 
 ## Matching Sforzando
 
@@ -66,9 +76,18 @@ Measured against Sforzando 1.982 (Linux, CLAP), rendering the same files and MID
 | sforzatron (controller-driven envelopes, filter, tune, pan, curves) | −134 dB |
 | Virtuosity Drums basic kit (round robins, chokes, tuning and mic controllers) | −62 dB |
 | Levels, pan, width, crossfades, envelopes, interpolation, loops, static filters, pedals, chokes | −120 dB or better |
-| Amplitude and pitch LFO | −105 dB, −79 dB |
-| Filter moved by an LFO, an envelope, a controller | −33 dB, −38 dB, −54 dB |
-| Pitch envelope, bend, `*sine` | −33 dB, −54 dB, −68 dB |
+| Amplitude and pitch LFO | −105 dB, −101 dB |
+| Filter moved by an LFO, an envelope, a controller | −91 dB, −100 dB, −81 dB |
+| Pitch envelope, bend, generators | −88 dB, −132 dB, −131 dB |
+| Flex envelopes, SFZ 2 LFOs | −94 dB or better |
+| `count`, `reverse`, tempo opcodes, `bitred`, `decim` | −115 dB or better |
+| Saturation, every mode; sforzatron with its drive moving | −131 dB, −133 dB |
+| MDA effects | −112 dB or better; Bandisto at its extremes −66 dB |
+
+Not sample for sample: `*noise`, Dither's dither and RezFilter's sample-and-hold LFO are
+random. Sforzando's RezFilter starts from uninitialised memory (Backline's from rest; −93 dB or
+better from the same start) and at high resonance and maximum runs to infinity, where Backline
+restarts it.
 
 What it does, as ARIA does:
 
@@ -81,10 +100,11 @@ What it does, as ARIA does:
 | Pan | Left cos, right sin of (pan + 100)/200 · 90°. `balance` and `no_law`: full in the middle, the far side falling in a line. Width scales the side signal, before pan. |
 | Envelope | Linear attack. Decay and release are exponentials aimed 90 dB down (shape −ln 10^4.5) that land on time; a decay to sustain s takes decay × (1 − s). Defaults: release 0.03 s, decay 0.004 s. A voice ends once its release is under 3.2·10⁻⁵ at the end of a segment. A stage reads its controllers when it starts. |
 | Sample | 4-point Catmull-Rom whatever `sample_quality` says; at its own pitch a sample is copied. No band-limiting. |
-| Filters | RBJ biquads, direct form II. α from a bandwidth of 1/(0.707·Q) octaves, Q = 10^(max(resonance, 0.5)/20); default resonance 1 dB. `peq` and `apf_1p` take `resonance` as octaves, shelves as slope. `lpf_1p`: pole (1 − 2f/sr)². Cutoff between 20 Hz and 0.39·sr. A biquad's cutoff takes about 15.5 ms to follow, in a straight line in cents (fitted). |
+| Filters | RBJ biquads, direct form II. α from a bandwidth of 1/(0.707·Q) octaves, Q = 10^(max(resonance, 0.5)/20); default resonance 1 dB. `peq` and `apf_1p` take `resonance` as octaves, shelves as slope. `lpf_1p`: pole (1 − 2f/sr)². Cutoff between 20 Hz and 0.39·sr. A new cutoff is reached in 15 ms, a step every 4 frames. |
 | Curves | 0..6: x, 2x−1, 1−x, 1−2x, x², √x, √(1−x); the bipolar ones are 0 at both 63 and 64. `<curve>` points may leave 0..1. `_smoothccN` is a straight ramp of that many ms. |
 | Crossfades | Power curves read a 128-point √ table at the nearest point (keys, velocities) or the next one up (controllers). |
 | Polyphony | 64 voices. `note_polyphony` needs a `group`. A `*silence` region still turns groups off. |
+| Effects | Last, on the output after the player's volume and pan, from the first block on. Their controllers act at the start of a block; at load only the file's `set_ccN` values reach them. Some MDA plug-ins keep 44.1 kHz settings until a parameter changes. |
 | Quirks | Of two `sample=` in a header the first plays. `ampeg_start` does nothing. Unknown filter types are `lpf_2p`. |
 
 To measure again: the reverse-engineering folder (outside this repository, see its `README.md`)

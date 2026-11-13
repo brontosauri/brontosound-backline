@@ -3,14 +3,16 @@
 //! folder lists what Sforzando's parser registers). The file is hostile input: unknown opcodes
 //! are ignored, numbers are clamped, nothing panics.
 
+use super::fx::{Effect, Kind};
 use super::region::*;
 use crate::sampler::resolve_in;
 use std::path::{Path, PathBuf};
 
-/// Biggest SFZ file (and include) read, deepest `#include` nesting, most regions.
+/// Biggest SFZ file (and include) read, deepest `#include` nesting, most regions and effects.
 pub(crate) const MAX_FILE: u64 = 32 << 20;
 const MAX_DEPTH: usize = 16;
 const MAX_REGIONS: usize = 1 << 16;
+const MAX_EFFECTS: usize = 16;
 
 /// Text with comments removed and `#include`s and `#define`s resolved.
 fn preprocess(text: &str, root: &Path, defines: &mut Vec<(String, String)>, depth: usize, out: &mut String) {
@@ -266,8 +268,14 @@ fn lfo_kind(s: &str) -> Option<(EgKind, &str)> {
         .find_map(|(p, k)| s.strip_prefix(p).map(|r| (k, r)))
 }
 
+/// A value in an opcode's unit times the target's scale, worked out in double as ARIA's
+/// converting parsers do (80 × 0.01 is 0.8, not 0.79999998).
+fn scaled(v: f32, scale: f64) -> f32 {
+    (f64::from(v) * scale) as f32
+}
+
 /// What a modulation's name targets, and what its depth is multiplied by.
-fn target(name: &str) -> Option<(Target, f32)> {
+fn target(name: &str) -> Option<(Target, f64)> {
     Some(match name {
         "volume" | "gain" => (Target::Volume, 1.0),
         "amplitude" => (Target::Amplitude, 0.01),
@@ -284,6 +292,8 @@ fn target(name: &str) -> Option<(Target, f32)> {
         "eq1_gain" => (Target::EqGain(0), 1.0),
         "eq2_gain" => (Target::EqGain(1), 1.0),
         "eq3_gain" => (Target::EqGain(2), 1.0),
+        "bitred" => (Target::Bitred, 0.01),
+        "decim" => (Target::Decim, 0.01),
         "eq1_freq" => (Target::EqFreq(0), 1.0),
         "eq2_freq" => (Target::EqFreq(1), 1.0),
         "eq3_freq" => (Target::EqFreq(2), 1.0),
@@ -302,6 +312,193 @@ fn target(name: &str) -> Option<(Target, f32)> {
     })
 }
 
+/// What an SFZ 2 LFO or flex envelope can modulate (`lfoN_pitch`, `egN_eq1gain`...), and what
+/// its depth is multiplied by. ARIA leaves `width` alone.
+fn link_target(name: &str) -> Option<(Target, f64)> {
+    Some(match name {
+        "volume" => (Target::Volume, 1.0),
+        "amplitude" => (Target::Amplitude, 0.01),
+        "pan" => (Target::Pan, 1.0),
+        "pitch" => (Target::Tune, 1.0),
+        "cutoff" => (Target::Cutoff(0), 1.0),
+        "cutoff2" => (Target::Cutoff(1), 1.0),
+        "resonance" => (Target::Resonance(0), 1.0),
+        "resonance2" => (Target::Resonance(1), 1.0),
+        "eq1gain" => (Target::EqGain(0), 1.0),
+        "eq2gain" => (Target::EqGain(1), 1.0),
+        "eq3gain" => (Target::EqGain(2), 1.0),
+        "eq1freq" => (Target::EqFreq(0), 1.0),
+        "eq2freq" => (Target::EqFreq(1), 1.0),
+        "eq3freq" => (Target::EqFreq(2), 1.0),
+        _ => return None,
+    })
+}
+
+/// `lfoN_*` and `egN_*` (SFZ 2): an LFO's or flex envelope's own settings, its controllers, or
+/// its hold on a target with that hold's controllers. False when `name` is not one.
+fn flex(r: &mut Region, name: &str, v: f32) -> bool {
+    let (lfo, rest) = match (name.strip_prefix("lfo"), name.strip_prefix("eg")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return false,
+    };
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let (Some(n), Some(rest)) =
+        (rest.get(..digits).and_then(|d| d.parse::<u16>().ok()), rest.get(digits..).and_then(|x| x.strip_prefix('_')))
+    else {
+        return false;
+    };
+    let index = if lfo {
+        r.lfos.iter().position(|l| l.n == n).or_else(|| {
+            (r.lfos.len() < MAX_LFOS).then(|| {
+                r.lfos.push(LfoN::new(n));
+                r.lfos.len() - 1
+            })
+        })
+    } else {
+        r.egs.iter().position(|e| e.n == n).or_else(|| {
+            (r.egs.len() < MAX_EGS).then(|| {
+                r.egs.push(EgN { n, points: Vec::new(), sustain: 0, dynamic: false, ampeg: false });
+                r.egs.len() - 1
+            })
+        })
+    };
+    let Some(index) = index else { return true };
+    let i = index as u8;
+    // A controller's hold on one of the generator's settings or links: `..._onccN` and the like.
+    let modulated = |r: &mut Region, head: &str, cc: u32| -> bool {
+        let cc = cc.min(255) as u16;
+        for (suffix, what) in [("_oncc", 0), ("_curvecc", 1), ("_smoothcc", 2), ("_stepcc", 3)] {
+            let Some(param) = head.strip_suffix(suffix) else { continue };
+            let (target, scale) = if lfo {
+                let p = match param {
+                    "freq" => LfoParam::Freq,
+                    "delay" => LfoParam::Delay,
+                    "fade" => LfoParam::Fade,
+                    "phase" => LfoParam::Phase,
+                    "wave" => LfoParam::Wave,
+                    other => return link(r, Gen::Lfo(i), other, Some((cc, what)), v),
+                };
+                (Target::LfoN(i, p), 1.0)
+            } else {
+                let p = match tail(param) {
+                    Some(("level", k)) if (k as usize) < MAX_POINTS => EgParam::Level(k as u8),
+                    Some(("time", k)) if (k as usize) < MAX_POINTS => EgParam::Time(k as u8),
+                    _ => return link(r, Gen::Eg(i), param, Some((cc, what)), v),
+                };
+                (Target::EgN(i, p), 1.0)
+            };
+            r.modulate(target, cc, |m| set_mod(m, what, scaled(v, scale)));
+            return true;
+        }
+        false
+    };
+    if let Some((head, cc)) = tail(rest)
+        && modulated(r, head, cc)
+    {
+        return true;
+    }
+    if lfo {
+        let Some(l) = r.lfos.get_mut(index) else { return true };
+        // `lfoN_wave2` and the like: the second wave (1 is the main one).
+        let (param, k) = match tail(rest) {
+            Some((p, k)) if (1..=8).contains(&k) => (p, k as usize - 1),
+            _ => (rest, 0),
+        };
+        let w = l.waves.get_mut(k);
+        match (param, w) {
+            ("wave", Some(w)) if (-1.0..=12.0).contains(&v) => {
+                w.wave = v as i32;
+                l.count = l.count.max(k as u8 + 1);
+            }
+            ("ratio", Some(w)) => w.ratio = v.clamp(-1000.0, 1000.0),
+            ("scale", Some(w)) => w.scale = v.clamp(-1000.0, 1000.0),
+            ("offset", Some(w)) => w.offset = v.clamp(-1000.0, 1000.0),
+            ("freq", _) => l.freq = v.clamp(0.0, 1000.0),
+            ("delay", _) => l.delay = v.clamp(0.0, 100.0),
+            ("fade", _) => l.fade = v.clamp(0.0, 100.0),
+            ("phase", _) => l.phase = v.clamp(0.0, 1.0),
+            // `count` and `smooth` change nothing in ARIA.
+            ("count" | "smooth" | "wave", _) => {}
+            _ => return link(r, Gen::Lfo(i), rest, None, v),
+        }
+        return true;
+    }
+    let Some(e) = r.egs.get_mut(index) else { return true };
+    let point = |e: &mut EgN, k: u32| -> Option<usize> {
+        let k = k as usize;
+        if k >= MAX_POINTS {
+            return None;
+        }
+        if e.points.len() <= k {
+            e.points.resize(k + 1, EgPoint::default());
+        }
+        Some(k)
+    };
+    match tail(rest) {
+        Some(("level", k)) => {
+            if let Some(p) = point(e, k).and_then(|k| e.points.get_mut(k)) {
+                p.level = v.clamp(-1000.0, 1000.0);
+            }
+        }
+        Some(("time", k)) => {
+            if let Some(p) = point(e, k).and_then(|k| e.points.get_mut(k)) {
+                p.time = v.clamp(0.0, 100.0);
+            }
+        }
+        Some(("shape", k)) => {
+            if let Some(p) = point(e, k).and_then(|k| e.points.get_mut(k)) {
+                p.shape = v.clamp(-100.0, 100.0);
+            }
+        }
+        // `curveN` changed nothing measurable; `points`, `loop`, `loop_count` change nothing in ARIA.
+        Some(("curve", _)) => {}
+        _ => match rest {
+            "sustain" => e.sustain = v.clamp(0.0, (MAX_POINTS - 1) as f32) as u8,
+            "dynamic" => e.dynamic = v != 0.0,
+            "ampeg" => e.ampeg = v != 0.0,
+            "points" | "loop" | "loop_count" => {}
+            _ => return link(r, Gen::Eg(i), rest, None, v),
+        },
+    }
+    true
+}
+
+/// Sets the part of a modulation an opcode names: 0 depth, 1 curve, 2 smoothing, 3 step.
+fn set_mod(m: &mut Mod, what: u8, v: f32) {
+    match what {
+        0 => m.depth = v,
+        1 => m.curve = v.clamp(0.0, 255.0) as u16,
+        2 => m.smooth = v.clamp(0.0, 10_000.0),
+        _ => m.step = v.abs(),
+    }
+}
+
+/// A generator's hold on target `name`: its depth, or with `by` a controller's part in it.
+fn link(r: &mut Region, from: Gen, name: &str, by: Option<(u16, u8)>, v: f32) -> bool {
+    let Some((target, scale)) = link_target(name) else { return name == "width" || name.starts_with("width_") };
+    let at = r.links.iter().position(|l| l.from == from && l.target == target).or_else(|| {
+        (r.links.len() < MAX_LINKS).then(|| {
+            // An amplitude link a controller scales starts at full depth.
+            let depth = if target == Target::Amplitude { 1.0 } else { 0.0 };
+            r.links.push(Link { from, target, depth });
+            r.links.len() - 1
+        })
+    });
+    let Some(at) = at else { return true };
+    match by {
+        None => {
+            if let Some(l) = r.links.get_mut(at) {
+                l.depth = scaled(v, scale);
+            }
+        }
+        Some((cc, what)) => {
+            r.modulate(Target::Link(at as u8), cc, |m| set_mod(m, what, if what == 0 { scaled(v, scale) } else { v }))
+        }
+    }
+    true
+}
+
 fn filter_type(v: &str) -> FilterType {
     match v.trim().to_lowercase().as_str() {
         "lpf_1p" => FilterType::Lpf1,
@@ -317,6 +514,7 @@ fn filter_type(v: &str) -> FilterType {
         "peq" => FilterType::Peq,
         "lsh" => FilterType::Lsh,
         "hsh" => FilterType::Hsh,
+        "spl_2p" | "comb" | "pink" => FilterType::Skirt,
         // `lpf_2p`, and what ARIA does not know.
         _ => FilterType::Lpf(1),
     }
@@ -351,6 +549,9 @@ impl Reader<'_> {
             return match generator.to_lowercase().as_str() {
                 "sine" => Source::Sine,
                 "noise" => Source::Noise,
+                "saw" => Source::Saw,
+                "square" => Source::Square,
+                "triangle" => Source::Triangle,
                 _ => Source::Silence,
             };
         }
@@ -437,10 +638,14 @@ impl Reader<'_> {
             "rt_decay" | "rtdecay" => r.rt_decay = v.clamp(0.0, 200.0),
             "delay" => r.delay = v.clamp(0.0, 100.0),
             "delay_random" => r.delay_random = v.clamp(0.0, 100.0),
-            "offset" => r.offset = v.max(0.0) as u64,
+            "offset" => r.offset = f64::from(v.max(0.0)),
+            "offset_mode" => r.offset_percent = value.trim().eq_ignore_ascii_case("percent"),
+            "delay_beats" => r.delay_beats = v.clamp(0.0, 1000.0),
+            "sw_vel" => r.sw_vel_previous = value.trim().eq_ignore_ascii_case("previous"),
             "offset_random" => r.offset_random = v.max(0.0) as u64,
             "end" => r.end = f.map(|x| x as i64),
             "count" => r.count = v.max(0.0) as u32,
+            "bitred" | "decim" => r.crush = true,
             "loop_mode" | "loopmode" => {
                 r.loop_mode = match value.trim().to_lowercase().as_str() {
                     "no_loop" => LoopMode::NoLoop,
@@ -529,6 +734,9 @@ impl Reader<'_> {
     /// Opcodes with numbers in their names, envelopes, LFOs and modulations.
     fn apply_numbered(&mut self, r: &mut Region, name: &str, value: &str, v: f32) {
         let unit = |x: f32| (x / 127.0).clamp(0.0, 1.0);
+        if flex(r, name, v) {
+            return;
+        }
         if let Some((k, rest)) = eg_kind(name) {
             let eg = match k {
                 EgKind::Amp => &mut r.ampeg,
@@ -600,7 +808,7 @@ impl Reader<'_> {
             [("_random", 135u16), ("_chanaft", 129), ("_polyaft", 130), ("chanaft", 129), ("polyaft", 130)]
         {
             if let Some((t, scale)) = name.strip_suffix(suffix).and_then(target) {
-                return r.modulate(t, cc, |m| m.depth = v * scale);
+                return r.modulate(t, cc, |m| m.depth = scaled(v, scale));
             }
         }
         let Some((head, n)) = tail(name) else { return };
@@ -652,10 +860,10 @@ impl Reader<'_> {
                 {
                     let Some((t, scale)) = head.strip_suffix(suffix).and_then(target) else { continue };
                     return r.modulate(t, cc, |m| match what {
-                        0 => m.depth = v * scale,
+                        0 => m.depth = scaled(v, scale),
                         1 => m.curve = v.clamp(0.0, 255.0) as u16,
                         2 => m.smooth = v.clamp(0.0, 10_000.0),
-                        _ => m.step = (v * scale).abs(),
+                        _ => m.step = scaled(v, scale).abs(),
                     });
                 }
             }
@@ -746,11 +954,22 @@ pub(crate) fn parse(text: &str, dir: &Path) -> Result<Program, String> {
                 reader.curve(&ops);
                 continue;
             }
+            "effect" => {
+                // Plug-ins ARIA has not got are skipped, as ARIA skips them.
+                let opcode = |n: &str| ops.iter().rev().find(|o| o.0 == n).map(|o| o.1.as_str());
+                if let Some(kind) = opcode("type").and_then(Kind::of)
+                    && reader.program.effects.len() < MAX_EFFECTS
+                {
+                    let param_offset = opcode("param_offset").and_then(num).map_or(0, |v| v.clamp(0.0, 255.0) as u16);
+                    reader.program.effects.push(EffectDef { kind, param_offset });
+                }
+                continue;
+            }
             "global" => 3,
             "master" => 2,
             "group" => 1,
             "region" => 0,
-            // <effect>, <midi>, <sample>: not played.
+            // <midi>, <sample>: not played.
             _ => continue,
         };
         // A header starts from the one above it and resets the ones below.
@@ -823,14 +1042,19 @@ fn finish(reader: Reader) -> Program {
     }
     // Files: how far in regions start, and whether one may loop.
     let mut used: Vec<u16> = Vec::new();
-    for r in &program.regions {
+    for r in &mut program.regions {
         if let Source::File(i) = r.source
             && let Some(f) = program.files.get_mut(i as usize)
         {
-            f.max_offset = f.max_offset.max(r.offset.saturating_add(r.offset_random));
-            f.loops |= !matches!(r.loop_mode, LoopMode::NoLoop | LoopMode::OneShot) || r.reverse;
+            f.max_offset = f.max_offset.max((r.offset as u64).saturating_add(r.offset_random));
+            // Loops, reversed or repeated plays and offsets in percent read the whole file.
+            f.loops |= !matches!(r.loop_mode, LoopMode::NoLoop | LoopMode::OneShot)
+                || r.reverse
+                || r.count > 1
+                || r.offset_percent;
         }
         used.extend(r.mods.iter().map(|m| m.cc));
+        r.crush |= r.mods.iter().any(|m| matches!(m.target, Target::Bitred | Target::Decim));
         used.extend(r.ccs.iter().chain(&r.on_ccs).map(|c| c.0));
         used.extend(r.xfin_cc.iter().chain(&r.xfout_cc).map(|c| c.0));
     }
@@ -840,6 +1064,11 @@ fn finish(reader: Reader) -> Program {
     let mut ccs: Vec<u8> = used.iter().filter(|c| **c < 128).map(|c| *c as u8).collect();
     ccs.extend(labels.iter().map(|l| l.0));
     ccs.extend(sets.iter().map(|s| s.0));
+    for def in &program.effects {
+        let first = usize::from(def.param_offset);
+        let n = Effect::new(def).params();
+        ccs.extend((first..first + n).filter_map(|c| u8::try_from(c).ok()).filter(|c| *c < 128));
+    }
     ccs.sort_unstable();
     ccs.dedup();
     program.controls = ccs
@@ -848,6 +1077,7 @@ fn finish(reader: Reader) -> Program {
             cc,
             label: labels.iter().find(|l| l.0 == cc).map_or_else(|| format!("CC {cc}"), |l| l.1.clone()),
             default: sets.iter().find(|s| s.0 == cc).map_or(0.0, |s| s.1),
+            set: sets.iter().any(|s| s.0 == cc),
         })
         .collect();
     program

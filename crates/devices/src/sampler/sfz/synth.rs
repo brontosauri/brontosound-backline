@@ -6,13 +6,15 @@
 //! filter settings take one value per segment; gains glide in a straight line across it; the
 //! amplitude envelope runs per frame. Voices mix into a double-precision bus. Sforzando then
 //! applies its own volume (CC 7) and pan (CC 10): the volume unless the file uses CC 7, the pan
-//! (with its 3 dB make-up) only when the file uses neither controller.
+//! (with its 3 dB make-up) only when the file uses neither controller; and last the file's
+//! `<effect>`s.
 
-use super::dsp::{Envelope, EqState, FilterState, LfoState};
+use super::dsp::{self, Crush, Envelope, EqState, FilterState, LfoNState, LfoState, Wavetable};
+use super::fx::Effect;
 use super::region::*;
 use crate::common::{MidiEvent, Rng, sane_rate, sort_events};
 use crate::sampler::disk::{Loaded, Pool, Slot};
-use soundcraft_dsp::{Plugin, PluginInfo};
+use soundcraft_dsp::{Plugin, PluginInfo, Transport};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 
@@ -36,6 +38,17 @@ const CC_GATE: usize = 134;
 const CC_RANDOM: usize = 135;
 const CC_BIPOLAR: usize = 136;
 const CC_ALTERNATE: usize = 137;
+
+/// What a voice's SFZ 2 LFOs and flex envelopes move in a segment, in the targets' units.
+#[derive(Clone, Copy, Default)]
+struct Moved {
+    vol: f32,
+    amp: f32,
+    pan: f32,
+    tune: f32,
+    cutoff: [f32; 2],
+    reso: [f32; 2],
+}
 
 /// A controller's hold on one of a voice's settings, gliding to its aim.
 #[derive(Clone, Copy, Debug)]
@@ -62,8 +75,9 @@ struct Voice {
     sostenuto: bool,
     /// Started by a key's release: nothing will release it.
     by_release: bool,
-    /// Frames still to wait (`delay`).
+    /// Frames still to wait (`delay`), then beats (`delay_beats`).
     delay: u32,
+    beats: f64,
     pos: f64,
     /// File rate / host rate.
     rate: f64,
@@ -75,9 +89,11 @@ struct Voice {
     looping: Option<(u64, u64)>,
     /// The loop ends with the key (`loop_sustain`).
     loop_sustain: bool,
+    /// Plays left after this one (`count`): the "loop" is then the whole play.
+    passes: u32,
+    /// Plays the file backwards (`direction=reverse`): frame i is the file's frames − 1 − i.
+    reverse: bool,
     one_shot: bool,
-    /// The release time it was let go with.
-    release: f32,
     stereo: bool,
     generation: u32,
     /// Level from velocity, key tracking, crossfades and chance.
@@ -88,10 +104,17 @@ struct Voice {
     fileg: Option<(Envelope, f32)>,
     pitcheg: Option<(Envelope, f32)>,
     lfos: [LfoState; 3],
+    /// SFZ 2 LFOs and flex envelopes, as [`Region::lfos`] and [`Region::egs`] list them.
+    lfon: [LfoNState; MAX_LFOS],
+    egn: [Envelope; MAX_EGS],
+    /// A flex envelope (`egN_ampeg`) is its amplitude envelope.
+    flex_amp: bool,
     filters: [Option<(FilterState, f32)>; 2],
+    crush: Crush,
     eqs: [EqState; 3],
     mods: Vec<ModState>,
-    phase: f32,
+    /// A generator's phase.
+    phase: f64,
     noise: Rng,
 }
 
@@ -109,14 +132,16 @@ impl Voice {
             sostenuto: false,
             by_release: false,
             delay: 0,
+            beats: 0.0,
             pos: 0.0,
             rate: 1.0,
             cents: 0.0,
             end: 0,
             looping: None,
             loop_sustain: false,
+            passes: 0,
+            reverse: false,
             one_shot: false,
-            release: 0.0,
             stereo: false,
             generation: 0,
             gain: 0.0,
@@ -125,7 +150,11 @@ impl Voice {
             fileg: None,
             pitcheg: None,
             lfos: [LfoState::START; 3],
+            lfon: [LfoNState::OFF; MAX_LFOS],
+            egn: [Envelope::OFF; MAX_EGS],
+            flex_amp: false,
             filters: [None; 2],
+            crush: Crush::START,
             eqs: [EqState::OFF; 3],
             mods: Vec::with_capacity(mods),
             phase: 0.0,
@@ -195,19 +224,31 @@ fn fade_out(f: &Fade, x: f32, power: bool, by_cc: bool) -> f32 {
     }
 }
 
-/// The amplitude envelope's release time now: ARIA reads a stage's controllers when it starts.
-fn release_time(r: &Region, curves: &[Curve], cc: &[f32; 256], vel: f32) -> f32 {
-    r.ampeg.release + r.ampeg.vel2release * vel + mods_now(r, curves, cc, Target::Eg(EgKind::Amp, Stage::Release))
+/// The time of an envelope's stage (0 delay .. 4 release) now, with velocity and controllers:
+/// ARIA reads a stage's controllers when it starts.
+fn stage_time(kind: EgKind, e: &Eg, r: &Region, curves: &[Curve], cc: &[f32; 256], vel: f32, stage: usize) -> f32 {
+    let (base, by_vel, s) = match stage {
+        0 => (e.delay, e.vel2delay, Stage::Delay),
+        1 => (e.attack, e.vel2attack, Stage::Attack),
+        2 => (e.hold, e.vel2hold, Stage::Hold),
+        3 => (e.decay, e.vel2decay, Stage::Decay),
+        _ => (e.release, e.vel2release, Stage::Release),
+    };
+    base + by_vel * vel + mods_now(r, curves, cc, Target::Eg(kind, s))
 }
 
 /// Lets a voice go: its envelopes release.
 fn let_go(v: &mut Voice, prog: &Program, cc: &[f32; 256]) {
     let Some(r) = prog.regions.get(v.region as usize) else { return };
-    v.release = release_time(r, &prog.curves, cc, v.vel);
-    v.env.release_in(v.release);
+    if v.flex_amp {
+        v.env.release();
+    } else {
+        v.env.release_in(stage_time(EgKind::Amp, &r.ampeg, r, &prog.curves, cc, v.vel, 4));
+    }
     for (e, _) in v.fileg.iter_mut().chain(v.pitcheg.iter_mut()) {
         e.release();
     }
+    v.egn.iter_mut().for_each(Envelope::release);
 }
 
 /// ARIA's velocity curve: (v/127)², or the file's `amp_velcurve_N` points joined by lines.
@@ -258,6 +299,10 @@ pub struct SfzSampler {
     cc_gate: Vec<bool>,
     last_switch: Option<u8>,
     previous_key: Option<u8>,
+    /// The last note-on's velocity, for `sw_vel=previous`.
+    previous_vel: Option<f32>,
+    /// The host's tempo: ARIA's 120 without one.
+    tempo: f32,
     serial: u64,
     born: u64,
     /// Frames rendered since the start.
@@ -267,6 +312,9 @@ pub struct SfzSampler {
     slot: [f32; 2],
     slot_aim: [f32; 2],
     slot_left: f32,
+    effects: Vec<Effect>,
+    /// The block after the player's stage, where the effects run.
+    out: [Vec<f32>; 2],
 }
 
 impl SfzSampler {
@@ -290,6 +338,8 @@ impl SfzSampler {
             cc_gate: vec![false; prog.regions.len()],
             last_switch: prog.sw_default,
             previous_key: None,
+            previous_vel: None,
+            tempo: 120.0,
             serial: 0,
             born: 0,
             clock: 0,
@@ -297,10 +347,17 @@ impl SfzSampler {
             slot: [0.0; 2],
             slot_aim: [0.0; 2],
             slot_left: 0.0,
+            effects: prog.effects.iter().map(Effect::new).collect(),
+            out: [Vec::new(), Vec::new()],
             prog,
             pool,
         };
         s.defaults();
+        // The file's `set_ccN` values reach its effects at load; the other controllers do not.
+        let sets: Vec<(u8, f32)> = s.prog.controls.iter().filter(|c| c.set).map(|c| (c.cc, c.default)).collect();
+        for (cc, v) in sets {
+            s.effect_cc(cc, v);
+        }
         s.prepare(48_000.0, 512, 2);
         s
     }
@@ -371,6 +428,8 @@ impl SfzSampler {
             && (chance < r.rand.1 || r.rand.1 >= 1.0)
             && r.ccs.iter().all(|(n, lo, hi)| (*lo..=*hi).contains(&cc_of(&self.cc, *n)))
             && (r.bend.0..=r.bend.1).contains(&cc_of(&self.cc, CC_BEND as u16))
+            && self.tempo >= r.bpm.0
+            && self.tempo < r.bpm.1
             && (r.chanaft.0..=r.chanaft.1).contains(&cc_of(&self.cc, CC_CHANAFT as u16))
             && r.sw_last.is_none_or(|(lo, hi)| self.last_switch.is_some_and(|k| (lo..=hi).contains(&k)))
             && sw(r.sw_down).is_none_or(|d| d)
@@ -436,8 +495,7 @@ impl SfzSampler {
         gain *= r.xfin_vel.map_or(1.0, |f| fade_in(&f, vel, r.xf_vel_power, false));
         gain *= r.xfout_vel.map_or(1.0, |f| fade_out(&f, vel, r.xf_vel_power, false));
         // Pitch.
-        let generator = !matches!(r.source, Source::File(_));
-        let center = if generator { k } else { f32::from(r.keycenter.unwrap_or(60)) };
+        let center = f32::from(r.keycenter.unwrap_or(60));
         let cents = (k - center) * r.keytrack
             + r.tune
             + r.tune_levels.iter().sum::<f32>()
@@ -447,13 +505,14 @@ impl SfzSampler {
         // Envelopes: velocity and controllers move their times, once.
         let eg = |kind: EgKind, e: &Eg| {
             let m = |s: Stage| now(Target::Eg(kind, s));
+            let time = |stage: usize| stage_time(kind, e, r, curves, &cc, vel, stage);
             Eg {
-                delay: e.delay + e.vel2delay * vel + m(Stage::Delay),
-                attack: e.attack + e.vel2attack * vel + m(Stage::Attack),
-                hold: e.hold + e.vel2hold * vel + m(Stage::Hold),
-                decay: e.decay + e.vel2decay * vel + m(Stage::Decay),
+                delay: time(0),
+                attack: time(1),
+                hold: time(2),
+                decay: time(3),
                 sustain: e.sustain + e.vel2sustain * vel + m(Stage::Sustain),
-                release: e.release + e.vel2release * vel + m(Stage::Release),
+                release: time(4),
                 depth: e.depth + e.vel2depth * vel + m(Stage::Depth),
                 ..*e
             }
@@ -475,15 +534,45 @@ impl SfzSampler {
             held: held.is_none(),
             by_release: held.is_some(),
             delay: ((delay_secs * sr) as u32) & !3,
+            beats: f64::from(r.delay_beats),
             cents,
             gain,
             env: Envelope::start(&eg(EgKind::Amp, &r.ampeg), 0.0, sr),
             fileg: side(EgKind::Fil, &r.fileg),
             pitcheg: side(EgKind::Pitch, &r.pitcheg),
-            one_shot: r.loop_mode == LoopMode::OneShot,
+            one_shot: r.loop_mode == LoopMode::OneShot || r.count > 0,
+            phase: Wavetable::of(r.source).map_or(0.0, |t| t.phase),
             noise: Rng::new(self.rng.next()),
             ..Voice::idle(0)
         };
+        // SFZ 2 LFOs and flex envelopes: their controllers read now.
+        for (i, (l, s)) in r.lfos.iter().zip(v.lfon.iter_mut()).enumerate() {
+            let m = |p: LfoParam| now(Target::LfoN(i as u8, p));
+            let wave = l.waves.first().map_or(0, |w| w.wave) as f32 + m(LfoParam::Wave);
+            *s = LfoNState::start(
+                l,
+                wave,
+                l.delay + m(LfoParam::Delay),
+                l.fade + m(LfoParam::Fade),
+                l.phase + m(LfoParam::Phase),
+                sr,
+                &mut v.noise,
+            );
+        }
+        for (i, (e, s)) in r.egs.iter().zip(v.egn.iter_mut()).enumerate() {
+            let mut points = [(0.0f32, 0.0f32); MAX_POINTS];
+            for (k, (p, q)) in e.points.iter().zip(points.iter_mut()).enumerate() {
+                let m = |p: EgParam| now(Target::EgN(i as u8, p));
+                *q = ((p.level + m(EgParam::Level(k as u8))).clamp(-1.0, 1.0), p.time + m(EgParam::Time(k as u8)));
+            }
+            let env =
+                Envelope::flex(e, points.get(..e.points.len()).unwrap_or_default(), (r.off_time, r.off_shape), sr);
+            if e.ampeg {
+                (v.env, v.flex_amp) = (env, true);
+            } else {
+                *s = env;
+            }
+        }
         for (slot, f) in v.filters.iter_mut().zip(&r.filters) {
             if f.cutoff.is_some() {
                 let cents = f.keytrack * (k - f32::from(f.keycenter)) + f.veltrack * vel + f.random * c_fil;
@@ -504,8 +593,12 @@ impl SfzSampler {
                 Some(e) => (e as u64).saturating_add(1).min(frames),
                 None => frames,
             };
-            let offset = r.offset.saturating_add((r.offset_random as f32 * c_offset) as u64);
-            let start = offset.saturating_add(now(Target::Offset).max(0.0) as u64).min(frames.saturating_sub(1));
+            let mut offset =
+                r.offset + (r.offset_random as f32 * c_offset) as f64 + f64::from(now(Target::Offset).max(0.0));
+            if r.offset_percent {
+                offset *= frames as f64 / 100.0;
+            }
+            let start = (offset as u64).min(frames.saturating_sub(1));
             if start >= end {
                 return;
             }
@@ -521,6 +614,12 @@ impl SfzSampler {
             };
             v.looping = Some(points).filter(|(s, e)| wanted && s < e && *e < head && *e < end && start <= *e);
             v.loop_sustain = r.loop_mode == LoopMode::Sustain;
+            // `count`: the whole play repeats, nothing else loops.
+            if r.count > 0 {
+                v.looping = (r.count > 1 && end <= head).then(|| (start, end.saturating_sub(1)));
+                v.passes = r.count - 1;
+            }
+            v.reverse = r.reverse;
             v.stereo = d.head.len() > 1;
             v.rate = f64::from(d.rate) / f64::from(sr);
             v.pos = start as f64;
@@ -548,6 +647,8 @@ impl SfzSampler {
                 }
             }
             v.mods = mods;
+            // ARIA's crusher keeps the frame its voice last held: a new note starts on it.
+            v.crush = slot.crush.restart();
             *slot = v;
         }
     }
@@ -590,10 +691,12 @@ impl SfzSampler {
                 Trigger::Legato => others,
                 Trigger::Release | Trigger::ReleaseKey => false,
             };
+            let vel = if r.sw_vel_previous { self.previous_vel.unwrap_or(vel) } else { vel };
             if wanted && self.matches(r, key, vel, chance) && self.in_turn(i, r) {
                 self.start(i, key, vel, serial, None);
             }
         }
+        self.previous_vel = Some(vel);
         self.previous_key = Some(key);
     }
 
@@ -665,11 +768,22 @@ impl SfzSampler {
         }
     }
 
+    /// Controller `n` as an effect's parameter: CC `param_offset + i` is parameter `i`.
+    fn effect_cc(&mut self, n: u8, value: f32) {
+        for (fx, def) in self.effects.iter_mut().zip(&self.prog.effects) {
+            let i = usize::from(n).wrapping_sub(usize::from(def.param_offset));
+            if i < fx.params() {
+                fx.set(i, value);
+            }
+        }
+    }
+
     fn control(&mut self, n: u8, value: f32) {
         let prog = Arc::clone(&self.prog);
         if let Some(c) = self.cc.get_mut(usize::from(n)) {
             *c = value;
         }
+        self.effect_cc(n, value);
         if n == prog.sustain_cc {
             let was = std::mem::replace(&mut self.pedal, value >= prog.sustain_lo && value > 0.0);
             if was && !self.pedal {
@@ -737,7 +851,7 @@ impl SfzSampler {
 
     /// Renders frames `from..to` (one segment) of every voice into the mix bus.
     fn render(&mut self, from: usize, to: usize) {
-        let Self { prog, pool, voices, cc, mix, scratch, sr, .. } = self;
+        let Self { prog, pool, voices, cc, mix, scratch, sr, tempo, .. } = self;
         let [ml, mr] = mix;
         let (Some(ml), Some(mr)) = (ml.get_mut(from..to), mr.get_mut(from..to)) else { return };
         let [sl, sr_buf] = scratch;
@@ -760,7 +874,7 @@ impl SfzSampler {
                     file,
                     pool.slots.get(i),
                     cc,
-                    *sr,
+                    (*sr, *tempo),
                     (&mut *ml, &mut *mr),
                     (&mut *sl, &mut *sr_buf),
                 );
@@ -795,7 +909,7 @@ fn render_voice(
     file: Option<&Loaded>,
     slot: Option<&Slot>,
     cc: &[f32; 256],
-    sr: f32,
+    (sr, tempo): (f32, f32),
     bus: (&mut [f64], &mut [f64]),
     scratch: (&mut [f32], &mut [f32]),
 ) {
@@ -803,6 +917,22 @@ fn render_voice(
     if v.delay as usize >= n {
         v.delay -= n as u32;
         return;
+    }
+    // `delay_beats` counts down in beats, a segment's worth at a time, after `delay`.
+    if v.delay == 0 && v.beats > 0.0 {
+        let tempo = f64::from(tempo);
+        let segment = tempo * (1.0 / 60.0) / f64::from(sr) * n as f64;
+        if segment <= v.beats {
+            v.beats -= segment;
+            return;
+        }
+        let frames = ((v.beats * (60.0 / tempo) * f64::from(sr)) as u32) & !3;
+        v.beats = 0.0;
+        if frames as usize >= n {
+            v.on = false;
+            return;
+        }
+        v.delay = frames;
     }
     let skip = v.delay as usize;
     v.delay = 0;
@@ -814,6 +944,11 @@ fn render_voice(
     let (mut vol, mut amp, mut pan, mut width, mut tune) = (0.0f32, 1.0f32, 0.0f32, 0.0f32, 0.0f32);
     let (mut cutoff, mut reso) = ([0.0f32; 2], [0.0f32; 2]);
     let (mut lfo_depth, mut lfo_freq) = ([0.0f32; 3], [0.0f32; 3]);
+    let mut lfon_freq = [0.0f32; MAX_LFOS];
+    let (mut bitred, mut decim) = (0.0f32, 0.0f32);
+    // Links' depths: their controllers add to them, or for amplitude multiply them.
+    let mut depth = [0.0f32; MAX_LINKS];
+    depth.iter_mut().zip(&r.links).for_each(|(d, l)| *d = l.depth);
     for (m, s) in r.mods.iter().zip(v.mods.iter_mut()) {
         let aim = mod_value(m, &prog.curves, cc_of(cc, m.cc));
         // Chance and the note's own velocity and key stay as they were at the note-on.
@@ -846,15 +981,42 @@ fn render_voice(
             Target::Resonance(f) => reso[usize::from(f.min(1))] += s.cur,
             Target::LfoDepth(k) => lfo_depth[kind(k)] += s.cur,
             Target::LfoFreq(k) => lfo_freq[kind(k)] += s.cur,
+            Target::Bitred => bitred += s.cur,
+            Target::Decim => decim += s.cur,
+            Target::LfoN(i, LfoParam::Freq) => {
+                if let Some(f) = lfon_freq.get_mut(usize::from(i)) {
+                    *f += s.cur;
+                }
+            }
+            Target::Link(i) => {
+                if let (Some(d), Some(l)) = (depth.get_mut(usize::from(i)), r.links.get(usize::from(i))) {
+                    if l.target == Target::Amplitude { *d *= s.cur } else { *d += s.cur }
+                }
+            }
             _ => {}
         }
     }
-    // `ampeg_dynamic`: a release follows its controllers while it runs.
-    if r.ampeg_dynamic && v.env.releasing() && v.release > 0.0 {
-        let time = release_time(r, &prog.curves, cc, v.vel);
-        if (time - v.release).abs() > 1.0e-4 {
-            v.release = time;
-            v.env.release_in(time);
+    // Dynamic envelopes (`ampeg_dynamic`, `egN_dynamic`): the stage playing follows its time's
+    // controllers, keeping what it has played.
+    if r.ampeg_dynamic
+        && !v.flex_amp
+        && let Some(k) = v.env.running()
+    {
+        let t = stage_time(EgKind::Amp, &r.ampeg, r, &prog.curves, cc, v.vel, k);
+        if t != v.env.time() {
+            v.env.retime(t);
+        }
+    }
+    for (i, e) in r.egs.iter().enumerate().filter(|(_, e)| e.dynamic) {
+        let env = if e.ampeg { Some(&mut v.env) } else { v.egn.get_mut(i) };
+        if let Some(env) = env
+            && let Some(k) = env.running()
+        {
+            let t = e.points.get(k).map_or(0.0, |p| p.time)
+                + mods_now(r, &prog.curves, cc, Target::EgN(i as u8, EgParam::Time(k as u8)));
+            if t != env.time() {
+                env.retime(t);
+            }
         }
     }
     // LFOs and the pitch and filter envelopes: one value for the segment.
@@ -870,8 +1032,53 @@ fn render_voice(
     let amp_db = lfo(0, &r.amplfo, amp_lfo);
     let fil_cents = lfo(1, &r.fillfo, fil_lfo);
     let pitch_cents = lfo(2, &r.pitchlfo, pitch_lfo);
+    // A new voice's filters start where their modulators start, then glide.
+    let fileg0 = v.fileg.as_ref().map_or(0.0, |(e, depth)| e.level as f32 * *depth);
     let fileg = v.fileg.as_mut().map_or(0.0, |(e, depth)| e.advance(frames) * *depth);
     let pitcheg = v.pitcheg.as_mut().map_or(0.0, |(e, depth)| e.advance(frames) * *depth);
+    // SFZ 2 LFOs and flex envelopes, and what they move through their links. A new voice also
+    // needs where they start, for its first glide.
+    let mut lfon = [0.0f32; MAX_LFOS];
+    let mut egn = [0.0f32; MAX_EGS];
+    let start = v.now.is_none().then(|| {
+        let mut l = [0.0f32; MAX_LFOS];
+        for ((lfo, s), o) in r.lfos.iter().zip(v.lfon.iter_mut()).zip(l.iter_mut()) {
+            *o = s.step(lfo, lfo.freq, 0, sr, &mut v.noise);
+        }
+        let mut e = [0.0f32; MAX_EGS];
+        e.iter_mut().zip(&v.egn).for_each(|(o, env)| *o = env.level as f32);
+        (l, e)
+    });
+    for (i, ((lfo, s), o)) in r.lfos.iter().zip(v.lfon.iter_mut()).zip(lfon.iter_mut()).enumerate() {
+        *o = s.step(lfo, lfo.freq + lfon_freq.get(i).copied().unwrap_or(0.0), frames, sr, &mut v.noise);
+    }
+    for ((e, env), o) in r.egs.iter().zip(v.egn.iter_mut()).zip(egn.iter_mut()) {
+        if !e.ampeg {
+            *o = env.advance(frames);
+        }
+    }
+    let linked = |lfon: &[f32; MAX_LFOS], egn: &[f32; MAX_EGS]| {
+        let mut m = Moved { amp: 1.0, ..Moved::default() };
+        for (l, d) in r.links.iter().zip(depth) {
+            let g = match l.from {
+                Gen::Lfo(i) => lfon.get(usize::from(i)),
+                Gen::Eg(i) => egn.get(usize::from(i)),
+            };
+            let x = d * g.copied().unwrap_or(0.0);
+            match l.target {
+                Target::Volume => m.vol += x,
+                Target::Amplitude => m.amp *= x,
+                Target::Pan => m.pan += x,
+                Target::Tune => m.tune += x,
+                Target::Cutoff(f) => m.cutoff[usize::from(f.min(1))] += x,
+                Target::Resonance(f) => m.reso[usize::from(f.min(1))] += x,
+                _ => {}
+            }
+        }
+        m
+    };
+    let moved = linked(&lfon, &egn);
+    let moved0 = start.map(|(l, e)| linked(&l, &e));
 
     // Pitch: bend moves in `bend_step`s.
     let bend = cc_of(cc, CC_BEND as u16);
@@ -879,8 +1086,9 @@ fn render_voice(
     if r.bend_step > 1.0 {
         bent = (bent / r.bend_step).round() * r.bend_step;
     }
-    let cents = v.cents + bent + tune + pitcheg + pitch_cents;
-    let ratio = f64::from(cents / 1200.0).exp2();
+    // As ARIA: the note's cents and the modulations' in double, 2^(c/1200) by `pow`.
+    let moved_cents = f64::from(bent + tune + pitcheg + pitch_cents + moved.tune);
+    let ratio = 2f64.powf((moved_cents + f64::from(v.cents)) * (1.0 / 1200.0));
     let mut finished = false;
     match (r.source, file) {
         (Source::File(_), Some(d)) => {
@@ -895,7 +1103,7 @@ fn render_voice(
             if v.loop_sustain && !(v.held || v.sustained || v.sostenuto) {
                 v.looping = None;
             }
-            let end = v.end;
+            let (end, reverse, frames_in) = (v.end, v.reverse, d.frames);
             let at = |i: i64, lp: Option<(u64, u64)>| -> (f32, f32) {
                 if i < 0 {
                     return (0.0, 0.0);
@@ -906,11 +1114,30 @@ fn render_voice(
                 {
                     i = s + (i - e - 1) % (e - s + 1);
                 }
-                if i >= end { (0.0, 0.0) } else { raw(d, slot, avail, i) }
+                match (i >= end, reverse) {
+                    (true, _) => (0.0, 0.0),
+                    (false, true) => raw(d, slot, avail, frames_in.saturating_sub(1).saturating_sub(i)),
+                    (false, false) => raw(d, slot, avail, i),
+                }
             };
-            for (a, b) in sl.iter_mut().zip(sr_buf.iter_mut()) {
-                let i = v.pos.floor();
-                let t = (v.pos - i) as f32;
+            // At its own pitch ARIA copies, from the nearest frame.
+            let copy = step == 1.0;
+            // A segment that would pass the last frame plays ((last − pos)/step + 2) & ~3 frames
+            // and ends the voice.
+            let last = end.saturating_sub(1) as f64;
+            let mut play = frames;
+            if v.looping.is_none() && v.pos + frames as f64 * step > last {
+                play = ((((last - v.pos) / step + 2.0) as i64) & !3).clamp(0, frames as i64) as usize;
+                finished = true;
+                sl.iter_mut().chain(sr_buf.iter_mut()).for_each(|x| *x = 0.0);
+            }
+            for (a, b) in sl.iter_mut().zip(sr_buf.iter_mut()).take(play) {
+                let (i, t) = if copy {
+                    ((v.pos + 0.5).floor(), 0.0)
+                } else {
+                    let i = v.pos.floor();
+                    (i, (v.pos - i) as f32)
+                };
                 let i = i as i64;
                 let p1 = at(i, v.looping);
                 if t == 0.0 {
@@ -927,24 +1154,38 @@ fn render_voice(
                     *b = cubic(p0.1, p1.1, p2.1, p3.1);
                 }
                 v.pos += step;
-                match v.looping {
-                    Some((s, e)) if v.pos >= (e + 1) as f64 => v.pos -= (e - s + 1) as f64,
-                    Some(_) => {}
-                    None if v.pos >= end as f64 => finished = true,
-                    None => {}
+                if let Some((s, e)) = v.looping
+                    && v.pos >= (e + 1) as f64
+                {
+                    v.pos -= (e - s + 1) as f64;
+                    if v.passes > 0 {
+                        v.passes -= 1;
+                        if v.passes == 0 {
+                            v.looping = None;
+                        }
+                    }
                 }
             }
             if let Some(s) = slot {
                 s.release_before((v.pos as u64).saturating_sub(3));
             }
         }
-        (Source::Sine, _) => {
-            let step = 440.0 * ((f32::from(v.key) - 69.0) / 12.0).exp2() * ratio as f32 / sr;
-            for (a, b) in sl.iter_mut().zip(sr_buf.iter_mut()) {
-                *a = (std::f32::consts::TAU * v.phase).sin();
-                *b = *a;
-                v.phase = (v.phase + step).fract();
+        (Source::Sine | Source::Saw | Source::Square | Source::Triangle, _) => {
+            // ARIA's note table: 8.1757989… Hz at key 0, each key the one before × 2^(1/12).
+            let center = r.keycenter.unwrap_or(60);
+            let hz = (0..center).fold(8.175_798_915_643_709, |f, _| f * 1.059_463_094_359_295_3);
+            if r.source == Source::Sine {
+                v.phase = dsp::sine(hz * 1024.0 / f64::from(sr) * ratio, v.phase, sl);
+            } else if let Some(table) = Wavetable::of(r.source) {
+                match table.render(hz / f64::from(sr) * ratio, v.phase, sl) {
+                    Some(phase) => v.phase = phase,
+                    None => {
+                        v.on = false;
+                        return;
+                    }
+                }
             }
+            sr_buf.copy_from_slice(sl);
         }
         (Source::Noise, _) => {
             for (a, b) in sl.iter_mut().zip(sr_buf.iter_mut()) {
@@ -957,10 +1198,20 @@ fn render_voice(
             return;
         }
     }
+    if r.crush {
+        v.crush.process(bitred, decim, sr, sl, sr_buf);
+    }
     for (i, f) in r.filters.iter().enumerate() {
         if let Some(Some((state, track))) = v.filters.get_mut(i) {
-            let moved = *track + cutoff.get(i).copied().unwrap_or(0.0) + fileg + fil_cents;
-            state.aim(moved, f.resonance + reso.get(i).copied().unwrap_or(0.0), f.gain);
+            let by = |a: &[f32; 2], b: &[f32; 2]| a.get(i).copied().unwrap_or(0.0) + b.get(i).copied().unwrap_or(0.0);
+            if let Some(m) = &moved0 {
+                state.aim(*track + by(&cutoff, &m.cutoff) + fileg0, f.resonance + by(&reso, &m.reso), f.gain);
+            }
+            state.aim(
+                *track + by(&cutoff, &moved.cutoff) + fileg + fil_cents,
+                f.resonance + by(&reso, &moved.reso),
+                f.gain,
+            );
             state.process(sl, sr_buf);
         }
     }
@@ -969,28 +1220,33 @@ fn render_voice(
     }
 
     // Level and place: aims for the end of the segment, reached in a straight line.
-    let db = r.volume + r.volume_levels.iter().sum::<f32>() + vol + amp_db;
-    let mut gain = v.gain * 10f32.powf(db / 20.0) * r.amplitude * r.amplitude_levels.iter().product::<f32>() * amp;
-    for (n, f) in &r.xfin_cc {
-        gain *= fade_in(f, cc_of(cc, *n), r.xf_cc_power, true);
-    }
-    for (n, f) in &r.xfout_cc {
-        gain *= fade_out(f, cc_of(cc, *n), r.xf_cc_power, true);
-    }
-    let place = r.pan
-        + r.pan_levels.iter().sum::<f32>()
-        + pan
-        + r.pan_keytrack * (f32::from(v.key) - f32::from(r.pan_keycenter))
-        + r.pan_veltrack * v.vel;
-    let p = (place.clamp(-100.0, 100.0) + 100.0) / 200.0;
-    let (pl, pr) = match r.pan_law {
-        PanLaw::Mma => ((p * FRAC_PI_2).cos(), (p * FRAC_PI_2).sin()),
-        PanLaw::Balance => ((2.0 * (1.0 - p)).min(1.0), (2.0 * p).min(1.0)),
+    let (key, vel, base) = (f32::from(v.key), v.vel, v.gain);
+    let place = |m: &Moved, amp_db: f32| {
+        let db = r.volume + r.volume_levels.iter().sum::<f32>() + vol + amp_db + m.vol;
+        let mut gain =
+            base * 10f32.powf(db / 20.0) * r.amplitude * r.amplitude_levels.iter().product::<f32>() * amp * m.amp;
+        for (n, f) in &r.xfin_cc {
+            gain *= fade_in(f, cc_of(cc, *n), r.xf_cc_power, true);
+        }
+        for (n, f) in &r.xfout_cc {
+            gain *= fade_out(f, cc_of(cc, *n), r.xf_cc_power, true);
+        }
+        let place = r.pan
+            + r.pan_levels.iter().sum::<f32>()
+            + pan
+            + m.pan
+            + r.pan_keytrack * (key - f32::from(r.pan_keycenter))
+            + r.pan_veltrack * vel;
+        let p = (place.clamp(-100.0, 100.0) + 100.0) / 200.0;
+        let (pl, pr) = match r.pan_law {
+            PanLaw::Mma => ((p * FRAC_PI_2).cos(), (p * FRAC_PI_2).sin()),
+            PanLaw::Balance => ((2.0 * (1.0 - p)).min(1.0), (2.0 * p).min(1.0)),
+        };
+        [gain * pl, gain * pr, r.width + width]
     };
-    let aim = [gain * pl, gain * pr, r.width + width];
-    // A new voice starts where its LFO has not moved yet.
-    let still = 10f32.powf(-amp_db / 20.0);
-    let from = v.now.unwrap_or([aim[0] * still, aim[1] * still, aim[2]]);
+    let aim = place(&moved, amp_db);
+    // A new voice starts where its LFOs and envelopes start.
+    let from = v.now.unwrap_or_else(|| start.map_or(aim, |(l, e)| place(&linked(&l, &e), 0.0)));
     let inv = 1.0 / frames as f32;
     let stereo = v.stereo;
     for (i, ((x, y), (l, r))) in sl.iter().zip(sr_buf.iter()).zip(bl.iter_mut().zip(br.iter_mut())).enumerate() {
@@ -1022,6 +1278,10 @@ impl Plugin for SfzSampler {
         self.sr = sane_rate(sample_rate);
         self.max_block = max_block.clamp(64, 1 << 14);
         self.mix = [vec![0.0; self.max_block], vec![0.0; self.max_block]];
+        self.out = [vec![0.0; self.max_block], vec![0.0; self.max_block]];
+        for fx in &mut self.effects {
+            fx.prepare(self.sr, self.max_block);
+        }
         self.reset();
     }
 
@@ -1042,6 +1302,7 @@ impl Plugin for SfzSampler {
         self.slot = self.slot_aim();
         self.slot_aim = self.slot;
         self.slot_left = 0.0;
+        self.effects.iter_mut().for_each(Effect::reset);
     }
 
     fn set_param(&mut self, id: &str, value: f32) -> bool {
@@ -1071,6 +1332,12 @@ impl Plugin for SfzSampler {
     fn midi(&mut self, offset: usize, msg: [u8; 3]) {
         if self.events.len() < MAX_EVENTS {
             self.events.push(MidiEvent { offset: offset.min(u32::MAX as usize) as u32, msg });
+        }
+    }
+
+    fn set_transport(&mut self, t: &Transport) {
+        if t.tempo.is_finite() && t.tempo > 0.0 {
+            self.tempo = (t.tempo as f32).clamp(1.0, 1000.0);
         }
     }
 
@@ -1119,13 +1386,20 @@ impl Plugin for SfzSampler {
         let to = self.slot_gains(self.slot);
         self.slot_left = (self.slot_left - block as f32).max(0.0);
         let inv = 1.0 / block.max(1) as f32;
+        let [l, r] = &mut self.out;
+        let (Some(l), Some(r)) = (l.get_mut(..block), r.get_mut(..block)) else { return };
+        for (k, (side, mix)) in [&mut *l, &mut *r].into_iter().zip(&self.mix).enumerate() {
+            for (f, (y, m)) in side.iter_mut().zip(mix.iter()).enumerate() {
+                let g = from[k] + (to[k] - from[k]) * f as f32 * inv;
+                *y = *m as f32 * g;
+            }
+        }
+        for fx in &mut self.effects {
+            fx.process(l, r);
+        }
         for (c, ch) in io.iter_mut().enumerate() {
             for (f, x) in ch.iter_mut().take(n).enumerate() {
-                let t = f as f32 * inv;
-                let side = |k: usize| {
-                    let g = from[k] + (to[k] - from[k]) * t;
-                    self.mix.get(k).and_then(|m| m.get(f)).copied().unwrap_or(0.0) as f32 * g
-                };
+                let side = |k: usize| self.out.get(k).and_then(|o| o.get(f)).copied().unwrap_or(0.0);
                 let y = match c {
                     0 => side(0),
                     1 => side(1),

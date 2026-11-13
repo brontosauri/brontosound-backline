@@ -183,7 +183,7 @@ fn files_read_like_aria() {
     assert_eq!((r.source, r.volume, r.volume_levels, r.mods.len()), (Source::Sine, 1.0, [0.0, 0.0, -2.0], 0));
     assert_eq!((r.sw_last, r.loop_mode, p.sw_range), (Some((24, 24)), LoopMode::OneShot, Some((24, 25))));
     assert!(p.uses_cc7 && !p.uses_cc10);
-    assert_eq!(p.controls, [Control { cc: 7, label: "CC 7".into(), default: 64.0 / 127.0 }]);
+    assert_eq!(p.controls, [Control { cc: 7, label: "CC 7".into(), default: 64.0 / 127.0, set: true }]);
     std::fs::remove_dir_all(&dir).ok();
     for text in [
         "",
@@ -193,6 +193,11 @@ fn files_read_like_aria() {
     ] {
         let _ = parse(text, Path::new("/"));
     }
+    // An effect's parameters are device parameters; one past CC 127 is not.
+    let Ok(p) = parse("<region> sample=a.wav <effect> type=com.mda.RingMod param_offset=126", Path::new("/")) else {
+        panic!()
+    };
+    assert_eq!(p.controls.iter().map(|c| c.cc).collect::<Vec<_>>(), [126, 127]);
 }
 
 #[test]
@@ -226,4 +231,73 @@ fn pitch_and_interpolation_match_sforzando() {
     // At its own pitch a sample is copied.
     let (l, _) = render(&mut p, &[(0, [0x90, 60, 127])], 4);
     assert!(near(l[1000], UNITY, 1e-6) && l[999] == 0.0 && l[1001] == 0.0);
+}
+
+#[test]
+fn mda_plugins_stay_finite() {
+    let run = |m: &mut Box<dyn super::mda::Mda>| {
+        for block in 0..8 {
+            let mut l: Vec<f32> = (0..512).map(|i| ((block * 512 + i) as f32 * 0.07).sin()).collect();
+            let mut r = l.iter().map(|x| -x * 0.8).collect::<Vec<_>>();
+            m.process(&mut l, &mut r);
+            assert!(l.iter().chain(&r).all(|x| x.is_finite()));
+        }
+    };
+    for k in 0..super::mda::NAMES.len() as u8 {
+        let Some(mut m) = super::mda::new(k) else { panic!("{k}") };
+        let n = m.params();
+        for v in [0.0, 1.0] {
+            for i in 0..=n {
+                let Some(mut m) = super::mda::new(k) else { panic!() };
+                m.prepare(48_000.0);
+                // One parameter at the edge, then all of them.
+                (0..n).filter(|j| i == n || *j == i).for_each(|j| m.set(j, v));
+                run(&mut m);
+            }
+        }
+        m.set(n, 1.0);
+        m.reset();
+        run(&mut m);
+    }
+}
+
+#[test]
+fn saturation_matches_sforzando() {
+    let lib = Lib::new("fx");
+    let mut p = lib.instrument(
+        "<global> amp_veltrack=0\n<region> sample=dc.wav\n<effect>\ntype=com.Plogue.Saturation.Basic\nparam_offset=11",
+    );
+    // Sforzando (t071 in the notes): a 0.5 DC through the drive at 127 and 64; at 0 it is bypassed.
+    let mut at = |drive: u8| render(&mut p, &[(0, [0xB0, 11, drive]), (0, [0x90, 60, 100])], 16).0[6000];
+    assert!(near(at(127), 0.583_850_1, 1e-6), "{}", at(127));
+    assert!(near(at(64), 0.508_934_8, 1e-6));
+    assert!(near(at(0), 0.5 * UNITY, 1e-7));
+}
+
+#[test]
+fn flex_envelopes_lfos_and_play_modes_match_sforzando() {
+    let lib = Lib::new("flex");
+    let mut p = lib.instrument(
+        "<global> amp_veltrack=0\n\
+         <region> key=60 sample=dc.wav eg1_level0=0 eg1_time0=0 eg1_level1=1 eg1_time1=0.1 eg1_level2=0.4 eg1_time2=0.2 eg1_sustain=2 eg1_amplitude=100\n\
+         <region> key=61 sample=dc.wav lfo1_wave=3 lfo1_freq=2 lfo1_amplitude=100\n\
+         <region> key=62 sample=ramp.wav direction=reverse offset=1000\n\
+         <region> key=63 sample=ramp.wav count=3\n\
+         <region> key=64 sample=*saw",
+    );
+    // t082: a flex envelope holds its sustain point.
+    let (l, _) = render(&mut p, &[(0, [0x90, 60, 100])], 40);
+    assert!(near(l[19_200], 0.4 * 0.5 * UNITY, 1e-6), "{}", l[19_200]);
+    // t081: a 50 % pulse LFO is 0 or 1, the first half of its period high.
+    let (l, _) = render(&mut p, &[(0, [0x90, 61, 100])], 40);
+    assert!(near(l[4000], 0.5 * UNITY, 1e-6) && l[16_000].abs() < 1e-6);
+    // t090: reversed, an offset counts from the end; `count` plays the file three times.
+    let (l, _) = render(&mut p, &[(0, [0x90, 62, 127])], 2);
+    assert!(near(l[0], UNITY * 2999.0 / 4000.0, 1e-6) && near(l[1], UNITY * 2998.0 / 4000.0, 1e-6));
+    let (l, _) = render(&mut p, &[(0, [0x90, 63, 127])], 30);
+    assert!(near(l[8001], UNITY / 4000.0, 1e-7) && l[12_001] == 0.0);
+    // t090: ARIA's band-limited saw at middle C stays within its normalized peak.
+    let (l, _) = render(&mut p, &[(0, [0x90, 64, 127])], 8);
+    let peak = l.iter().fold(0.0f32, |m, x| m.max(x.abs()));
+    assert!(peak > 0.9 * UNITY && peak < 1.0 * UNITY, "{peak}");
 }

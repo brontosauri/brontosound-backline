@@ -11,9 +11,8 @@ Not done yet, roughly by value on stage:
 - Web: opening and saving projects (zip), Web MIDI. Today it plays the demo in memory.
 - Decent Sampler: envelope modulators, glide, note sequences, the phaser, wavetable and FM
   oscillators.
-- SFZ: `<effect>` sections (ARIA's effect plug-ins), flex envelopes and SFZ 2 LFOs, loop
-  crossfades, tempo opcodes, the remaining generators, Scala tunings; a closer match of filters
-  while their cutoff moves.
+- SFZ: the Garritan Ambience reverb and convolvers (with Sforzando's CC 91 send), `.ariax`
+  presets, Scala tunings; ARIA's voice stealing (Virtuosity Drums −62 dB).
 - Files: a preview level.
 - Key ranges from the keyboard (Tab to an end, arrows); keys where two layers overlap in both colors.
 - Packaging (AppImage, Flatpak, macOS, Windows installers, iOS, Android). Only Linux has been run
