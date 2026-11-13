@@ -1,5 +1,5 @@
 //! Decent Sampler instruments (`.dspreset`), played as Decent Sampler 1.40 plays them
-//! (`docs/decent-sampler.md`). Everything that decides how a preset sounds is in this module.
+//! (`docs/instruments/decent-sampler.md`). Everything that decides how a preset sounds is in this module.
 //!
 //! Presets inside `.dslibrary` files (zip archives) have the archive in their path:
 //! `ds:Organ.dslibrary/Organ/Organ.dspreset`. The preset's UI controls (knobs, buttons, menus)

@@ -16,23 +16,23 @@ making a simple concept sound hard; that is what consultants without real skills
 everybody rightly hates it. Be an engineer: straightforward, simple, on point. Pick examples and
 names that can't be confused with each other.
 
-In-depth explanation goes in [docs/](docs/), not in README or chat — and short there too.
+In-depth explanation goes in [docs/](docs/index.md), not in README or chat — and short there too.
 
 Communication is short and explicit: no consultant or tech-bro slang; define the concepts you
 mention. Don't bloat docs, don't bloat code: take the simplest path. If less code does the same,
 cut the code.
 
-## Docs
+## Docs ([index](docs/index.md))
 
-- [docs/concepts.md](docs/concepts.md) — what presets, controls, surfaces, buses, blocks and scenes are.
-- [docs/song-editor.md](docs/song-editor.md) — the Songs section: gestures, shortcuts, tempo rules, touch.
-- [docs/project-format.md](docs/project-format.md) — the project folder, file by file.
-- [docs/architecture.md](docs/architecture.md) — crates, threads, real-time rules, plugin hosting.
-- [docs/mcp.md](docs/mcp.md) — the MCP server for AI agents.
-- [docs/decent-sampler.md](docs/decent-sampler.md) — Decent Sampler presets: use, ids, what plays, how it matches.
-- [docs/sfz.md](docs/sfz.md) — SFZ instruments (the ARIA engine): use, ids, locked libraries, what plays, how it matches.
-- [docs/releasing.md](docs/releasing.md) — versions, the release command, licences.
-- [docs/roadmap.md](docs/roadmap.md) — what is missing.
+- [docs/guide/concepts.md](docs/guide/concepts.md) — what presets, controls, surfaces, buses, blocks and scenes are.
+- [docs/guide/song-editor.md](docs/guide/song-editor.md) — the Songs section: gestures, shortcuts, tempo rules, touch.
+- [docs/reference/project-format.md](docs/reference/project-format.md) — the project folder, file by file.
+- [docs/development/architecture.md](docs/development/architecture.md) — crates, threads, real-time rules, plugin hosting.
+- [docs/reference/mcp.md](docs/reference/mcp.md) — the MCP server for AI agents.
+- [docs/instruments/decent-sampler.md](docs/instruments/decent-sampler.md) — Decent Sampler presets: use, ids, what plays, how it matches.
+- [docs/instruments/sfz.md](docs/instruments/sfz.md) — SFZ instruments (the ARIA engine): use, ids, locked libraries, what plays, how it matches.
+- [docs/development/releasing.md](docs/development/releasing.md) — versions, the release command, licences.
+- [docs/development/roadmap.md](docs/development/roadmap.md) — what is missing.
 
 ## Rules
 

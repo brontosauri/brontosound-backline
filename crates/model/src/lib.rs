@@ -1,5 +1,5 @@
 //! The project document. A project is a folder of JSON files plus audio and MIDI clips; this
-//! crate maps the folder to Rust types and back (see `docs/project-format.md`).
+//! crate maps the folder to Rust types and back (see `docs/reference/project-format.md`).
 
 pub mod brand;
 mod edit;

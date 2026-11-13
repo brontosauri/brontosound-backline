@@ -1,5 +1,5 @@
 //! The instrument: plays a [`Program`] the way Decent Sampler 1.40 does, as measured against
-//! the plug-in (`docs/decent-sampler.md`): velocity curve, envelope shapes, round robins,
+//! the plug-in (`docs/instruments/decent-sampler.md`): velocity curve, envelope shapes, round robins,
 //! loops, levels, pan law, oscillators, effects and the output limiter.
 //!
 //! Signal path: each voice (halved, like the plug-in does) goes to its group's bus when the group

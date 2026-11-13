@@ -9,7 +9,7 @@ Not done yet, roughly by value on stage:
 - External MIDI-effect plugins (CLAP note effects).
 - Running plugins out of process, so a crashing plugin cannot stop the show.
 - Web: opening and saving projects (zip), Web MIDI. Today it plays the demo in memory.
-- Decent Sampler: envelope modulators, glide, note sequences, the phaser, wavetable and FM
+- [Decent Sampler](../instruments/decent-sampler.md): envelope modulators, glide, note sequences, the phaser, wavetable and FM
   oscillators.
 - SFZ: the Garritan Ambience reverb and convolvers (with Sforzando's CC 91 send), `.ariax`
   presets, Scala tunings; ARIA's voice stealing (Virtuosity Drums −62 dB).

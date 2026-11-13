@@ -13,7 +13,7 @@
 | `apps/backline-web` | WebAssembly build. |
 
 Each crate depends only on crates above it in this table. From Soundcraft, vendored in
-[vendor/soundcraft/](../vendor/soundcraft/README.md): `soundcraft-dsp` (effects, the `Plugin`
+[vendor/soundcraft/](../../vendor/soundcraft/README.md): `soundcraft-dsp` (effects, the `Plugin`
 trait), `soundcraft-clap-host`, `-vst3-host`, `-au-host`, `-audio-io` (audio files), `-midi` (MIDI
 files).
 
@@ -24,8 +24,8 @@ reference player and holding everything that shapes its sound:
 
 | Module | Format | Reference |
 |---|---|---|
-| `decent/` | Decent Sampler `.dspreset` | Decent Sampler 1.40 ([decent-sampler.md](decent-sampler.md)) |
-| `sfz/` | SFZ `.sfz` | Plogue Sforzando 1.982, the ARIA engine ([sfz.md](sfz.md)) |
+| `decent/` | Decent Sampler `.dspreset` | Decent Sampler 1.40 ([decent-sampler.md](../instruments/decent-sampler.md)) |
+| `sfz/` | SFZ `.sfz` | Plogue Sforzando 1.982, the ARIA engine ([sfz.md](../instruments/sfz.md)) |
 
 Engines share only what cannot change a sound: the registry (`mod.rs`: library folders, ids,
 listing, parsed presets) and sample reading (`disk.rs`, `flac.rs`, `archive.rs`). A new format is

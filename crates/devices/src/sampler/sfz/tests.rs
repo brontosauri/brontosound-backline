@@ -1,5 +1,5 @@
 //! Expected values come from Sforzando 1.982 (Linux), rendering the same instruments
-//! (docs/sfz.md).
+//! (docs/instruments/sfz.md).
 
 use super::parse::parse;
 use super::region::*;

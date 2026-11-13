@@ -1,5 +1,5 @@
 //! SFZ instruments (`.sfz`), played as Plogue Sforzando 1.982 plays them: the ARIA engine,
-//! which extends SFZ 1 and 2 and is what today's SFZ libraries are made for (`docs/sfz.md`).
+//! which extends SFZ 1 and 2 and is what today's SFZ libraries are made for (`docs/instruments/sfz.md`).
 //! Everything that decides how an SFZ file sounds is in this module.
 //!
 //! The device's parameters are the MIDI controllers the file names (`label_ccN`), sets

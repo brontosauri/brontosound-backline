@@ -1,7 +1,7 @@
 //! The `.dspreset` format: Decent Sampler's XML, read into a [`Program`].
 //!
 //! Semantics follow Decent Sampler 1.40 as measured against the plug-in
-//! (`docs/decent-sampler.md`). The file is hostile input: unknown elements and attributes are
+//! (`docs/instruments/decent-sampler.md`). The file is hostile input: unknown elements and attributes are
 //! ignored, numbers are clamped, nothing panics.
 
 use super::fx::{Kind as FxKind, Param as FxParam};

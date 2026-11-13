@@ -1,5 +1,5 @@
 //! Decent Sampler's effects and output limiter, measured against the plug-in
-//! (`docs/decent-sampler.md`). The instrument and each group with effects run their own chain,
+//! (`docs/instruments/decent-sampler.md`). The instrument and each group with effects run their own chain,
 //! in the preset's order. Filters are Soundcraft's biquads: the same designs as the plug-in's.
 
 use super::conv::{Convolver, IrSlot};

@@ -1,6 +1,6 @@
 # Project format
 
-A project is a folder. Each document is one pretty-printed JSON file named after the thing it
+A project is a folder ([concepts](../guide/concepts.md)). Each document is one pretty-printed JSON file named after the thing it
 holds; renaming the file renames the thing. Clips (WAV, AIFF, FLAC, MP3, OGG, MIDI) can be
 anywhere in the folder and are referenced by project-relative path. The app writes changes
 within a second and picks up files edited outside it every two seconds. A file that fails to

@@ -1,5 +1,5 @@
 //! Model Context Protocol server: JSON-RPC 2.0 over stdio (headless) or HTTP (the running
-//! app, so an agent sees and drives what the musician sees). Tool reference: `docs/mcp.md`.
+//! app, so an agent sees and drives what the musician sees). Tool reference: `docs/reference/mcp.md`.
 
 use crate::{App, Page, Snap, clip_files, is_midi};
 use backline_model::Note;

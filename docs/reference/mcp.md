@@ -1,6 +1,6 @@
 # MCP server
 
-The Model Context Protocol server lets an AI assistant work on the project.
+The Model Context Protocol server lets an AI assistant work on the project ([concepts](../guide/concepts.md)).
 
 ```sh
 # The running app: the assistant sees and drives what the musician sees.

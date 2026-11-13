@@ -26,9 +26,9 @@ Web: `cd apps/backline-web && trunk serve --release`.
 
 ## Docs
 
-[Concepts](docs/concepts.md) · [Song editor](docs/song-editor.md) · [Project format](docs/project-format.md) ·
-[Architecture](docs/architecture.md) · [MCP](docs/mcp.md) · [Decent Sampler](docs/decent-sampler.md) · [SFZ](docs/sfz.md) ·
-[Releasing](docs/releasing.md) · [Roadmap](docs/roadmap.md)
+[Index](docs/index.md) · [Concepts](docs/guide/concepts.md) · [Song editor](docs/guide/song-editor.md) · [Project format](docs/reference/project-format.md) ·
+[Architecture](docs/development/architecture.md) · [MCP](docs/reference/mcp.md) · [Decent Sampler](docs/instruments/decent-sampler.md) · [SFZ](docs/instruments/sfz.md) ·
+[Releasing](docs/development/releasing.md) · [Roadmap](docs/development/roadmap.md)
 
 ## License
 

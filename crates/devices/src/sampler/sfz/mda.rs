@@ -1,6 +1,6 @@
 //! The MDA plug-ins Sforzando ships (`MDAPlugins.so`): Paul Kellett's mda-vst effects built into
 //! ARIA, with ARIA's own default settings. Each is ported from Sforzando 1.982's library and
-//! checked against its output (`docs/sfz.md`). A parameter change recomputes the plug-in's
+//! checked against its output (`docs/instruments/sfz.md`). A parameter change recomputes the plug-in's
 //! settings at once, as its `resume()` does.
 
 use crate::common::Rng;

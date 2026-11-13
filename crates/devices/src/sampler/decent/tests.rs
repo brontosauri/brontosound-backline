@@ -1,5 +1,5 @@
 //! Expected values come from the Decent Sampler plug-in, rendering the same presets
-//! (docs/decent-sampler.md).
+//! (docs/instruments/decent-sampler.md).
 
 use super::ID_PREFIX;
 use crate::sampler::disk::{HEAD, RING};

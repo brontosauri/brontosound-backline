@@ -1,5 +1,7 @@
 # Song editor
 
+Part of the [concepts](concepts.md).
+
 The Songs section: a transport, scene tabs, a timeline and the editor of what's selected. Ableton's
 gestures and keys, where it has them.
 

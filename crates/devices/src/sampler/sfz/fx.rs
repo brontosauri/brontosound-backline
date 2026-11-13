@@ -4,7 +4,7 @@
 //! it runs, and the file's `set_ccN` values reach it at load.
 //!
 //! Plogue's Saturation is read from Sforzando 1.982's `Saturation.so`, the MDA set ([`super::mda`])
-//! from its `MDAPlugins.so`, and checked against it (`docs/sfz.md`).
+//! from its `MDAPlugins.so`, and checked against it (`docs/instruments/sfz.md`).
 
 use super::mda::{self, Mda};
 

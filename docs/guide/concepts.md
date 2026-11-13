@@ -1,6 +1,6 @@
 # Concepts
 
-**Project**: a folder for one band: its presets, songs, setlists and clips.
+**Project**: a folder for one band: its presets, songs, setlists and clips ([files](../reference/project-format.md)).
 
 **Device**: one processor in a chain. Three kinds, as in Ableton Live:
 
@@ -13,7 +13,7 @@
 Built-in instruments: Mono Synth (three oscillators, ladder filter), 808 Kit (synthesized drum
 machine on the General MIDI drum map), Stage Piano (additive piano), plus Soundcraft's
 Subtractive Synth, Drum Synth and Sampler. Decent Sampler presets and SFZ files in your library folders play as
-instruments too ([Decent Sampler](decent-sampler.md), [SFZ](sfz.md)). Built-in MIDI effects: Transpose, Velocity, Chord,
+instruments too ([Decent Sampler](../instruments/decent-sampler.md), [SFZ](../instruments/sfz.md)). Built-in MIDI effects: Transpose, Velocity, Chord,
 Arpeggiator. Audio effects come from Soundcraft (EQ, dynamics, reverbs, delays, modulation...).
 External plugins: CLAP, VST3, Audio Units.
 

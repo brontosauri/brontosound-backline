@@ -1,5 +1,5 @@
 //! The SFZ instrument: plays a [`Program`] the way Sforzando 1.982 (ARIA) does, as measured
-//! against the plug-in and read from its engine (`docs/sfz.md`).
+//! against the plug-in and read from its engine (`docs/instruments/sfz.md`).
 //!
 //! Like ARIA it works in segments: events land on a multiple of four frames, and the stretch
 //! between two events is cut into pieces of at most 256 frames. Controllers, LFOs, pitch and
