@@ -26,6 +26,8 @@ cut the code.
 
 - [docs/guide/concepts.md](docs/guide/concepts.md) — what presets, controls, surfaces, buses, blocks and scenes are.
 - [docs/guide/song-editor.md](docs/guide/song-editor.md) — the Songs section: gestures, shortcuts, tempo rules, touch.
+- [docs/guide/sharing.md](docs/guide/sharing.md) — the Live page on phones and tablets: this network, Brontosound, offline.
+- [docs/reference/share.md](docs/reference/share.md) — how remotes reach Backline (mailbox, WebRTC) and the messages.
 - [docs/reference/project-format.md](docs/reference/project-format.md) — the project folder, file by file.
 - [docs/development/architecture.md](docs/development/architecture.md) — crates, threads, real-time rules, plugin hosting.
 - [docs/reference/mcp.md](docs/reference/mcp.md) — the MCP server for AI agents.
@@ -43,6 +45,8 @@ cut the code.
   state. It talks to the UI only through bounded channels and atomics.
 - Everything is a file: user data lives in the project folder as JSON an LLM can read and write.
   Machine-specific bindings (ports, channels) live in settings, never in the project.
+- Nothing waits for a network: sharing ([docs/reference/share.md](docs/reference/share.md)) runs on
+  its own threads, and only its hub thread locks the app, briefly.
 - The UI is thin: pages edit `app.project`, then call `app.commit(label)`. Anything the UI can
   do, an agent can do through MCP.
 - The UI explains nothing: no captions, hints or how-to text. If it needs explaining, the design
@@ -68,5 +72,5 @@ cargo run -p backline-ui --example shot -- OUT_DIR home "instruments:Juno Pad:sy
 ```
 
 The `shot` example renders pages offscreen to PNG: look at the result after UI changes.
-`SHOT_SIZE=1166x806 SHOT_TOUCH=1` renders the tablet layout.
-Linux needs `libasound2-dev` and `pkg-config`.
+`SHOT_SIZE=1166x806 SHOT_TOUCH=1` renders the tablet layout; `SHOT_CLICK=Share` clicks a label first.
+Linux needs `libasound2-dev`, `pkg-config` and a C compiler (AWS-LC, the cryptography behind sharing).

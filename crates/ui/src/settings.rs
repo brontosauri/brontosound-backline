@@ -14,6 +14,10 @@ pub(crate) enum Tab {
     Audio,
     Plugins,
     Library,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Sharing,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Brontosound,
     Assistant,
 }
 
@@ -52,6 +56,18 @@ pub fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
                 Tab::Audio => audio_tab(ui, app, v),
                 Tab::Plugins => plugins_tab(ui, app, v, services),
                 Tab::Library => library_tab(ui, app, services),
+                #[cfg(not(target_arch = "wasm32"))]
+                Tab::Sharing => {
+                    page_title(ui, "Sharing", "Phones and tablets show the Live page and drive it.");
+                    crate::share::settings(ui, app, |ui, title, add| section(ui, title, "", |ui| add(ui)));
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                Tab::Brontosound => {
+                    page_title(ui, "Brontosound", "The band's server. Linked, remotes come in through it.");
+                    crate::share::account(ui, app, |ui, title, add| section(ui, title, "", |ui| add(ui)));
+                }
+                #[cfg(target_arch = "wasm32")]
+                Tab::Sharing | Tab::Brontosound => {}
                 Tab::Assistant => assistant_tab(ui, app),
             }
             ui.add_space(8.0);
@@ -68,8 +84,13 @@ fn nav(ui: &mut Ui, v: &mut View) {
             (Tab::Audio, "Audio and MIDI"),
             (Tab::Plugins, "Plug-ins"),
             (Tab::Library, "Library folders"),
+            (Tab::Sharing, "Sharing"),
+            (Tab::Brontosound, "Brontosound"),
             (Tab::Assistant, "AI assistant"),
         ] {
+            if matches!(tab, Tab::Sharing | Tab::Brontosound) && cfg!(target_arch = "wasm32") {
+                continue;
+            }
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 38.0), Sense::click());
             let on = v.tab == tab;
             let p = ui.painter();

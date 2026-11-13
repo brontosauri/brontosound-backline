@@ -1,0 +1,558 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#11121B">
+<title>Backline</title>
+<style>
+  :root {
+    --field: #11121B; --side: #171722; --foot: #14141E; --box: #1A1A25; --edge: #262634; --line: #383948;
+    --button: #262634; --hover: #34354A; --text: #EDEEF5; --text2: #B7B9CB; --text3: #9899AE; --faint: #6F7088;
+    --accent: #FCA942; --accent-text: #FFC469; --on-accent: #1E1405; --ready: #61DA92; --problem: #F66C6D;
+    --scene: #85ABF0; --scene-fill: #2D4268; --past: #1A1B26; --played: #7E8094; --upcoming: #222B42;
+    --patch: #C39DEE; --patch-text: #DCC6FA;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; height: 100%; background: var(--field); color: var(--text); overflow: hidden;
+    font: 400 15px/1.25 Archivo, "Segoe UI", system-ui, -apple-system, sans-serif; user-select: none; -webkit-user-select: none; }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; touch-action: manipulation; }
+  button:disabled { opacity: .45; cursor: default; }
+  svg { fill: currentColor; flex: none; }
+  .cut { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+
+  #app { height: 100%; display: grid; grid-template: "head head" auto "main side" 1fr "foot foot" auto / 1fr 340px; }
+  header { grid-area: head; display: flex; align-items: center; gap: 16px; padding: 12px 24px; border-bottom: 1px solid var(--edge);
+    padding-top: max(12px, env(safe-area-inset-top)); }
+  .live { display: flex; align-items: center; gap: 8px; padding: 5px 13px 5px 11px; border-radius: 15px; background: #4A1F25;
+    color: #FFD2D2; font-weight: 700; font-size: 14px; }
+  .live i { width: 9px; height: 9px; border-radius: 50%; background: #FF5D5D; }
+  #setlist { font-weight: 600; }
+  #count { color: var(--text3); }
+  header .gap { flex: 1; }
+  #path { display: flex; align-items: center; gap: 8px; color: var(--text2); font-size: 14px; white-space: nowrap; }
+  #path i { width: 9px; height: 9px; border-radius: 50%; background: var(--problem); }
+  #path.direct i { background: var(--ready); }
+  #path.relay i { background: var(--accent); }
+  .big { display: inline-flex; align-items: center; gap: 10px; background: var(--button); border-radius: 10px; padding: 0 14px; height: 40px;
+    font-weight: 650; font-size: 14px; white-space: nowrap; }
+  .big:not(:disabled):active, .big:not(:disabled):hover { background: var(--hover); }
+  #panic svg { color: var(--problem); }
+
+  main { grid-area: main; padding: 28px 40px 20px; overflow-y: auto; min-width: 0; }
+  h1 { margin: 0 0 14px; font-weight: 800; font-stretch: 72%; font-size: clamp(38px, 9vw, 120px); line-height: 1; }
+  #readouts { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 32px; margin-bottom: 16px; }
+  #beats { display: flex; gap: 8px; align-self: center; }
+  #beats i { width: 22px; height: 22px; border-radius: 6px; background: #2B2B38; }
+  #beats i.on { background: var(--text2); }
+  #beats i.on:first-child { background: var(--accent); }
+  #readouts b { font-size: 40px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #readouts small { font-size: 16px; color: var(--text3); }
+  #status { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 24px; min-height: 40px; }
+  #scene { font-size: 28px; font-weight: 700; }
+  #next { font-size: 19px; color: var(--text2); }
+  #waiting { display: none; align-items: center; gap: 12px; padding: 4px 4px 4px 16px; border: 2px dashed var(--accent); border-radius: 18px; }
+  #waiting b { color: var(--accent-text); font-weight: 600; }
+  #waiting span { color: var(--text2); }
+  #waiting button { background: var(--button); border-radius: 8px; height: 30px; padding: 0 12px; font-weight: 600; }
+  .waiting #waiting { display: flex; }
+  .waiting #next { display: none; }
+
+  #map { position: relative; margin: 10px 0 18px; }
+  #ruler { position: relative; height: 26px; border-bottom: 1px solid var(--line); cursor: crosshair; }
+  #ruler svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+  #ruler span { position: absolute; top: 0; padding-left: 4px; font-size: 11px; font-weight: 500; color: var(--text3); pointer-events: none; }
+  #lane { position: relative; height: 64px; margin-top: 4px; }
+  #lane button { position: absolute; top: 0; bottom: 0; padding: 0 10px; text-align: left; border-radius: 10px;
+    background: var(--upcoming); border: 2px solid var(--upcoming); color: var(--text2); overflow: hidden; }
+  #lane button b { display: block; font-weight: 650; }
+  #lane button small { display: block; font-size: 12px; color: var(--text3); margin-top: 3px; }
+  #lane button.past { background: var(--past); border-color: var(--past); color: var(--played); }
+  #lane button.now { background: var(--scene-fill); border-color: var(--scene); color: var(--text); }
+  #lane button.target { border-color: var(--accent); }
+  #lane button u { position: absolute; left: 0; top: 0; bottom: 0; background: rgba(133, 171, 240, .28); }
+  #lane button b, #lane button small { position: relative; }
+  #head, #target { position: absolute; top: 0; bottom: -6px; width: 3px; margin-left: -1.5px; border-radius: 2px; background: var(--accent); pointer-events: none; }
+  #target { display: none; background: none; border-left: 2px dashed var(--accent); bottom: 0; }
+  .waiting #target { display: block; }
+  .locked #ruler, .locked #lane button { cursor: default; }
+
+  #keys { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; }
+  #keys div { background: var(--box); border: 1px solid var(--edge); border-radius: 16px; padding: 16px 20px; min-width: 0; }
+  #keys small { display: block; color: var(--text2); }
+  #keys b { display: block; margin: 6px 0; font-size: 32px; font-weight: 750; font-stretch: 85%; color: var(--patch-text); }
+  #keys span { display: block; font-size: 14px; color: var(--text3); }
+
+  aside { grid-area: side; background: var(--side); border-left: 1px solid var(--edge); padding: 20px 14px; overflow-y: auto; }
+  aside header { all: unset; display: flex; justify-content: space-between; padding: 0 10px 10px; }
+  aside header b { font-size: 16px; font-weight: 650; }
+  aside header span { color: var(--text3); font-size: 14px; }
+  #songs button { display: flex; align-items: center; gap: 12px; width: 100%; height: 56px; padding: 0 14px; border-radius: 12px; text-align: left; }
+  #songs button:hover { background: #232432; }
+  #songs button.now { background: #262638; }
+  #songs i { width: 22px; font-style: normal; font-weight: 650; color: var(--text3); }
+  #songs b { flex: 1; font-size: 19px; font-weight: 500; }
+  #songs span { color: var(--text2); font-variant-numeric: tabular-nums; }
+  #songs .now i { color: var(--accent); }
+  #songs .now b { font-weight: 700; }
+  #songs .past :is(i, b, span) { color: var(--played); }
+  #songs em { color: var(--problem); font-style: normal; font-weight: 700; }
+
+  footer { grid-area: foot; display: flex; align-items: center; gap: 14px; background: var(--foot); border-top: 1px solid var(--edge);
+    padding: 14px 40px; padding-bottom: max(14px, env(safe-area-inset-bottom)); }
+  footer .big { height: 60px; padding: 0 20px; border-radius: 14px; font-size: 17px; }
+  #play { width: 80px; height: 80px; border-radius: 50%; background: var(--accent); color: var(--on-accent);
+    display: inline-flex; align-items: center; justify-content: center; flex: none; }
+  #play:not(:disabled):active { background: #FFB95E; }
+  footer hr { width: 1px; height: 44px; border: 0; background: #2C2C3A; margin: 0 6px; }
+  #snap { display: flex; gap: 2px; padding: 3px; border: 1px solid var(--line); border-radius: 10px; background: var(--field); }
+  #snap button { min-width: 56px; height: 40px; padding: 0 12px; border-radius: 7px; font-weight: 600; color: var(--text2); }
+  #snap button.on { background: #323341; color: var(--text); }
+  .locked #snap, .locked #snapword { display: none; }
+  #snapword { color: var(--text2); font-size: 14px; white-space: nowrap; }
+  #lock { height: 46px; }
+  .locked #lock svg { color: var(--accent); }
+  #up { margin-left: auto; text-align: right; min-width: 0; flex: 1; }
+  #up small { display: block; color: var(--text3); font-size: 14px; }
+  #up b { display: block; font-size: 24px; font-weight: 750; font-stretch: 85%; }
+  #up span { display: block; color: var(--text2); font-size: 14px; }
+
+  /* Out of reach: the song goes on from what was last received; nothing can be asked. */
+  .offline :is(main, aside, footer) { pointer-events: none; }
+  .offline :is(footer > :not(#up), #panic) { opacity: .4; }
+
+  #gate { position: fixed; inset: 0; display: none; align-items: center; justify-content: center; background: var(--field); }
+  .gate #gate { display: flex; }
+  #gate input { width: 260px; height: 72px; text-align: center; font: 700 40px/1 inherit; letter-spacing: .25em; color: var(--text);
+    background: var(--box); border: 2px solid var(--line); border-radius: 16px; outline: none; }
+  #gate input:focus { border-color: var(--accent); }
+  #gate.wrong input { border-color: var(--problem); }
+
+  @media (max-width: 1250px) { #up, #snapword, footer hr { display: none; } }
+  @media (max-width: 900px) {
+    html, body { height: auto; min-height: 100%; overflow: visible; }
+    #app { display: block; }
+    #app > header { position: sticky; top: 0; z-index: 1; background: var(--field); padding: 10px 16px; gap: 12px; }
+    footer { position: sticky; bottom: 0; }
+    aside { border: 0; background: none; padding: 0 2px 20px; overflow: visible; }
+    main { padding: 18px 16px; overflow: visible; }
+    #count, #panic span { display: none; }
+    footer { padding: 10px 16px; gap: 10px; flex-wrap: wrap; justify-content: center; }
+    footer .big { height: 52px; padding: 0 14px; font-size: 15px; }
+    #play { width: 68px; height: 68px; }
+    #readouts b { font-size: 30px; }
+    #readouts { gap: 4px 20px; }
+    #scene { font-size: 22px; }
+    #next { font-size: 16px; }
+  }
+</style>
+</head>
+<body>
+<div id="app" class="offline">
+  <header>
+    <span class="live"><i></i>Live</span>
+    <span id="setlist" class="cut"></span>
+    <span id="count"></span>
+    <span class="gap"></span>
+    <span id="path"><i></i><span></span></span>
+    <button id="panic" class="big" aria-label="Silence all notes"><svg width="18" height="18" viewBox="0 0 24 24"><path d="M12 2 1 21h22L12 2Zm-1 7h2v6h-2V9Zm0 8h2v2h-2v-2Z"/></svg><span>Silence all notes</span></button>
+  </header>
+  <main>
+    <h1 id="song" class="cut"></h1>
+    <div id="readouts">
+      <div id="beats"></div>
+      <div><small>Bar&nbsp; </small><b id="bar"></b></div>
+      <div><b id="bpm"></b><small>&nbsp; bpm</small></div>
+      <div><b id="sig"></b></div>
+      <div><b id="time"></b><small id="total"></small></div>
+    </div>
+    <div id="status">
+      <b id="scene"></b>
+      <span id="next"></span>
+      <div id="waiting"><b></b><span></span><button id="cancel">Cancel</button></div>
+    </div>
+    <div id="map">
+      <div id="ruler" role="slider" aria-label="Song position"></div>
+      <div id="lane"></div>
+      <div id="target"></div>
+      <div id="head"></div>
+    </div>
+    <div id="keys"></div>
+  </main>
+  <aside>
+    <header><b>Setlist</b><span id="left"></span></header>
+    <div id="songs"></div>
+  </aside>
+  <footer>
+    <button id="restart" class="big"><svg width="22" height="22" viewBox="0 0 24 24"><path d="M5 4h3v16H5V4Zm15 0v16L9 12l11-8Z"/></svg>Restart song</button>
+    <button id="play" aria-label="Play"><svg width="34" height="34" viewBox="0 0 24 24"><path id="playicon" d="M7 4v16l13-8L7 4Z"/></svg></button>
+    <button id="nextsong" class="big">Next song<svg width="22" height="22" viewBox="0 0 24 24"><path d="M16 4h3v16h-3V4ZM4 4l11 8-11 8V4Z"/></svg></button>
+    <hr>
+    <span id="snapword">Snap to</span>
+    <div id="snap"></div>
+    <button id="lock" class="big"><svg width="18" height="18" viewBox="0 0 24 24"><path d="M7 10V7a5 5 0 0 1 10 0v3h1.5A1.5 1.5 0 0 1 20 11.5v9a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 20.500v-9A1.5 1.5 0 0 1 5.500 10H7Zm2 0h6V7a3 3 0 0 0-6 0v3Z"/></svg><span>Lock</span></button>
+    <div id="up"><small>Up next</small><b class="cut"></b><span class="cut"></span></div>
+  </footer>
+  <form id="gate"><input inputmode="numeric" autocomplete="off" maxlength="6" aria-label="PIN"></form>
+</div>
+<script>
+'use strict';
+// The remote: shows what Backline sends and sends back what is tapped.
+// Messages and paths are described in docs/reference/share.md.
+
+const $ = id => document.getElementById(id);
+const app = $('app');
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text != null) e.textContent = text; if (cls) e.className = cls; return e; };
+const clock = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// ---- Paths to Backline -------------------------------------------------------------------
+// `box`: the mailbox, always there. Opened straight from Backline it is Backline's own web
+// server on this network; embedded in Brontosound it is the page around us, which relays.
+// `direct`: a WebRTC channel straight to Backline, tried when Brontosound relays.
+
+const embedded = parent !== window;
+const me = Math.random().toString(36).slice(2);   // names this remote, whatever id a mailbox gives it
+const box = { open: false, pong: -1e9, rtt: null, send: null };
+const direct = { open: false, pong: -1e9, rtt: null, send: text => channel.send(text) };
+const alive = p => p.open && performance.now() - p.pong < 3500;
+const statePath = () => alive(direct) ? direct : box;
+const say = (path, msg) => { if (path.open) try { path.send(JSON.stringify(msg)); } catch {} };
+
+if (embedded) {
+  box.send = text => parent.postMessage(text, '*');
+  addEventListener('message', e => { if (e.source === parent && typeof e.data === 'string') receive(box, e.data); });
+  box.open = true;
+  say(box, { t: 'hello', me });
+} else {
+  mailbox();
+}
+
+// Backline's web server: a GET waits for messages, a POST brings ours.
+async function mailbox() {
+  let pin = location.hash.slice(1), id = null, after = 0, out = [], posting = false, wait = 300;
+  const url = () => 'client?pin=' + encodeURIComponent(pin) + (id ? '&id=' + id + '&after=' + after : '');
+  const limit = ms => { const c = new AbortController(); setTimeout(() => c.abort(), ms); return c.signal; };
+  box.send = async text => {
+    out.push(text);
+    if (posting || !id) return;
+    posting = true;
+    while (out.length) {
+      const items = out.splice(0);
+      // What cannot be sent now is dropped: a tap must never play late.
+      try { await fetch(url(), { method: 'POST', body: JSON.stringify({ items }), signal: limit(3000) }); } catch {}
+    }
+    posting = false;
+  };
+  for (;;) {
+    try {
+      const r = await fetch(url(), { cache: 'no-store', signal: limit(35000) });
+      if (r.status === 403 || r.status === 429) { pin = await askPin(pin !== ''); id = null; continue; }
+      if (r.status === 410) { id = null; continue; }
+      if (!r.ok) throw r.status;
+      const body = await r.json();
+      if (body.id) { id = body.id; after = 0; out = []; box.open = true; say(box, { t: 'hello', me }); }
+      after = body.next;
+      for (const text of body.items) receive(box, text);
+      wait = 300;
+    } catch {
+      await sleep(wait);
+      wait = Math.min(wait * 2, 3000);
+    }
+  }
+}
+
+function askPin(wrong) {
+  const gate = $('gate'), input = gate.firstChild;
+  app.classList.add('gate');
+  gate.classList.toggle('wrong', wrong);
+  input.value = '';
+  input.focus();
+  return new Promise(done => {
+    const go = e => {
+      e && e.preventDefault();
+      if (!input.value) return;
+      app.classList.remove('gate');
+      history.replaceState(null, '', '#' + input.value);
+      done(input.value);
+    };
+    gate.onsubmit = go;
+    input.oninput = () => { gate.classList.remove('wrong'); if (input.value.length === 6) go(); };
+  });
+}
+
+// The direct channel. Offer and answer go through the mailbox.
+let peer = null, channel = null, ice = null, tried = -1e9, tries = 0;
+async function connectDirect() {
+  tried = performance.now();
+  tries++;
+  if (peer) peer.close();
+  direct.open = false;
+  const pc = peer = new RTCPeerConnection({ iceServers: ice.map(urls => ({ urls })) });
+  const dc = channel = pc.createDataChannel('backline');
+  dc.onopen = () => { if (pc === peer) { direct.open = true; tries = 0; beat(); } };
+  dc.onclose = () => { if (pc === peer) direct.open = false; };
+  dc.onmessage = e => { if (pc === peer) receive(direct, e.data); };
+  pc.onicecandidate = e => { if (pc === peer && e.candidate && e.candidate.candidate) say(box, { t: 'ice', candidate: e.candidate.candidate }); };
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    say(box, { t: 'rtc', sdp: pc.localDescription.sdp });
+  } catch {}
+}
+
+// Every second: measure each path, tell Backline which one should carry the state, and try
+// the direct channel again when it is down (after 10 s, then less and less often).
+let pings = 0;
+const sent = new Map();
+function beat() {
+  const t = performance.now();
+  for (const path of [box, direct]) {
+    if (!path.open) continue;
+    sent.set(++pings, [path, t]);
+    say(path, { t: 'ping', n: pings, state: path === statePath() });
+  }
+  for (const [n, [, at]] of sent) if (t - at > 10000) sent.delete(n);
+  if (embedded && ice && typeof RTCPeerConnection === 'function' && alive(box) && !alive(direct)
+      && t - tried > Math.min(10000 * 2 ** Math.max(0, tries - 1), 60000)) connectDirect();
+  paintPath();
+}
+setInterval(beat, 1000);
+
+function paintPath() {
+  const path = statePath(), on = alive(path);
+  app.classList.toggle('offline', !on || !show);
+  const kind = !on ? '' : path === direct || !embedded ? 'direct' : 'relay';
+  $('path').className = kind;
+  $('path').lastChild.textContent = !on ? 'Offline' : (kind === 'direct' ? 'Direct' : 'Relay') + (path.rtt == null ? '' : ' · ' + Math.round(path.rtt) + ' ms');
+}
+
+// ---- Messages ----------------------------------------------------------------------------
+
+let show = null, now = null, nowAt = 0;
+const newest = { show: 0, now: 0 };
+
+function receive(path, text) {
+  let m;
+  try { m = JSON.parse(text); } catch { return; }
+  switch (m.t) {
+    case 'open': say(box, { t: 'hello', me }); break;   // the page around us (re)joined Backline
+    case 'hi': if (embedded && !ice) { ice = m.ice || []; tried = -1e9; } beat(); break;
+    case 'pong': {
+      const p = sent.get(m.n);
+      if (!p || p[0] !== path) break;
+      sent.delete(m.n);
+      path.pong = performance.now();
+      path.rtt = path.pong - p[1];
+      paintPath();
+      break;
+    }
+    case 'rtc': if (peer && m.sdp) peer.setRemoteDescription({ type: 'answer', sdp: m.sdp }).catch(() => {}); break;
+    case 'show': if (m.n >= newest.show) { newest.show = m.n; show = m; paintShow(); } break;
+    // `nowAt`: when Backline read it, by this device's clock. Half the round trip ago; the wall
+    // clock, because it keeps counting while a phone sleeps.
+    case 'now': if (m.n >= newest.now) { newest.now = m.n; now = m; nowAt = Date.now() - (path.rtt || 0) / 2; } break;
+  }
+}
+
+// A command goes by every open path, so a path that just died does not cost the tap. Backline
+// runs each id once.
+let commands = Date.now();
+function act(cmd, more) {
+  const msg = { t: 'do', id: ++commands, cmd, ...more };
+  say(box, msg);
+  say(direct, msg);
+}
+
+// ---- Drawing -----------------------------------------------------------------------------
+
+let snap = 'bar', locked = false;
+try { snap = localStorage.getItem('snap') || snap; } catch {}
+
+// Where the playhead is now: the last position Backline sent, moved on along the song's tempo.
+// It needs no connection, so a remote that lost Backline keeps following the song.
+function position() {
+  if (!now || !show) return { beat: 0, secs: 0 };
+  if (!now.playing) return { beat: Math.min(now.beat, show.len), secs: now.secs };
+  let secs = now.secs + (Date.now() - nowAt) / 1000, jumped = false;
+  if (now.jump && secs >= secsAt(now.jump[1])) {
+    secs = secsAt(now.jump[0]) + secs - secsAt(now.jump[1]);
+    jumped = true;
+  }
+  // From where Backline said the playhead was, so a tempo ramp inside a bar costs no accuracy.
+  const beat = jumped ? beatAt(secs) : now.beat + beatAt(secs) - beatAt(now.secs);
+  return { beat: Math.min(beat, show.len), secs: Math.min(secs, grid[grid.length - 1][1]), jumped };
+}
+
+// The song's bars as [beat, seconds] points, the end of the song last. Between two points the
+// tempo is taken as steady.
+let grid = [[0, 0], [1, 1]];
+function segment(value, by) {
+  let i = 0;
+  while (i < grid.length - 2 && grid[i + 1][by] <= value) i++;
+  return [grid[i], grid[i + 1]];
+}
+function along(value, from, to) {
+  const [a, b] = segment(value, from), span = b[from] - a[from];
+  return span > 0 ? a[to] + (b[to] - a[to]) * Math.min(1, Math.max(0, (value - a[from]) / span)) : a[to];
+}
+const secsAt = beat => along(beat, 0, 1);
+const beatAt = secs => along(secs, 1, 0);
+const tempoAt = beat => { const [a, b] = segment(beat, 0); return b[1] > a[1] ? 60 * (b[0] - a[0]) / (b[1] - a[1]) : 120; };
+
+// Bar number, beat in the bar and meter at `beat`, from the runs of equal bars.
+function barAt(beat) {
+  let run = [0, 4, 4, 1, 1];
+  for (const r of show.bars) if (r[0] <= beat + 1e-9) run = r;
+  const [at, num, den, , first] = run, unit = 4 / den, k = Math.floor((beat - at) / (num * unit) + 1e-9);
+  return { bar: first + k, beat: Math.floor((beat - at - k * num * unit) / unit + 1e-9) + 1, num, den };
+}
+
+const pct = beat => 100 * beat / show.len + '%';
+const parts = () => show.scenes.length ? show.scenes : [[show.song || '', 0, show.len]];
+
+function paintShow() {
+  const songs = show.songs, index = songs.findIndex(s => s.name === show.song);
+  document.title = show.song || 'Backline';
+  $('setlist').textContent = show.setlist || '';
+  $('count').textContent = index < 0 ? '' : `Song ${index + 1} of ${songs.length}`;
+  $('song').textContent = show.song || '';
+  $('total').textContent = index < 0 || songs[index].secs == null ? '' : ' of ' + clock(songs[index].secs);
+
+  const list = $('songs');
+  list.replaceChildren(...songs.map((s, i) => {
+    const b = el('button', null, i === index ? 'now' : i < index ? 'past' : '');
+    b.append(el('i', i + 1), el('b', s.name, 'cut'));
+    if (s.problem && i >= index) b.append(el('em', '!'));
+    b.append(el('span', s.secs == null ? '' : clock(s.secs)));
+    b.setAttribute('aria-label', (i === index ? 'Restart ' : 'Cue ') + s.name);
+    b.onclick = () => act('cue', { song: s.name });
+    return b;
+  }));
+
+  const next = songs[index + 1] || (index < 0 && songs[0]);
+  $('nextsong').disabled = !next;
+  $('nextsong').onclick = () => next && act('cue', { song: next.name });
+  const up = $('up').children;
+  up[1].textContent = next ? next.name : 'End of the show';
+  up[2].textContent = !next || next.bpm == null ? '' : Math.round(next.bpm) + ' bpm' + (next.first ? ', starts with ' + next.first : '');
+
+  // The ruler: a line per bar, numbered every few bars.
+  const ruler = $('ruler'), bars = [];
+  for (const [at, num, den, count, first] of show.bars) for (let k = 0; k < count; k++) bars.push([at + k * num * 4 / den, first + k]);
+  grid = bars.map(([at], i) => [at, show.times[i]]).concat([[show.len, show.times[bars.length]]]);
+  let every = 1;
+  while (every < 1024 && bars.length / every > Math.max(4, ruler.clientWidth / 36)) every *= 2;
+  const lines = bars.map(([at, bar]) => `<line x1="${at}" x2="${at}" y1="${(bar - 1) % every ? 18 : 12}" y2="26"/>`).join('');
+  ruler.innerHTML = `<svg viewBox="0 0 ${show.len} 26" preserveAspectRatio="none" stroke="#55566C" vector-effect="non-scaling-stroke">${lines}</svg>`;
+  for (const line of ruler.querySelectorAll('line')) line.setAttribute('vector-effect', 'non-scaling-stroke');
+  for (const [at, bar] of bars) if ((bar - 1) % every === 0) { const n = el('span', bar); n.style.left = pct(at); ruler.append(n); }
+
+  $('lane').replaceChildren(...parts().map(([name, at, len]) => {
+    const b = el('button');
+    b.append(el('u'), el('b', name, 'cut'), el('small', 'Bar ' + barAt(at).bar, 'cut'));
+    b.style.left = `calc(${pct(at)} + 2px)`;
+    b.style.width = `calc(${pct(len)} - 4px)`;
+    b.onclick = () => locked || act('jump', { beat: at, snap });
+    return b;
+  }));
+  keysKey = '';
+}
+
+let keysKey = '';
+function paint() {
+  requestAnimationFrame(paint);
+  if (!show || !now) return;
+  const { beat, secs, jumped } = position(), at = barAt(beat), list = parts();
+  const online = alive(statePath()), jump = jumped ? null : now.jump;
+  app.classList.toggle('waiting', !!jump);
+
+  const lights = $('beats');
+  while (lights.children.length < at.num) lights.append(el('i'));
+  while (lights.children.length > at.num) lights.lastChild.remove();
+  [...lights.children].forEach((l, i) => l.classList.toggle('on', now.playing && i === at.beat - 1));
+  $('bar').textContent = at.bar + '.' + at.beat;
+  // Out of reach, tempo and meter are the song's own at this bar.
+  $('bpm').textContent = Math.round(online ? now.bpm : tempoAt(beat));
+  $('sig').textContent = online ? now.sig[0] + '/' + now.sig[1] : at.num + '/' + at.den;
+  $('time').textContent = clock(secs);
+  $('playicon').setAttribute('d', now.playing ? 'M6 4h4v16H6V4Zm8 0h4v16h-4V4Z' : 'M7 4v16l13-8L7 4Z');
+  $('play').setAttribute('aria-label', now.playing ? 'Pause' : 'Play');
+
+  const current = list.findIndex(s => s[1] <= beat && beat < s[1] + s[2]);
+  $('scene').textContent = current < 0 ? '' : list[current][0];
+  const bars = (from, to) => { const n = Math.max(1, Math.ceil((to - from) / (at.num * 4 / at.den) - 1e-9)); return n === 1 ? '1 bar' : n + ' bars'; };
+  const next = list.find(s => s[1] > beat);
+  $('next').textContent = next ? `${next[0]} next, in ${bars(beat, next[1])}` : beat >= show.len - 1e-6 ? 'End of the song' : `Song ends in ${bars(beat, show.len)}`;
+  if (jump) {
+    const [to, when] = jump, scene = show.scenes.find(s => Math.abs(s[1] - to) < 1e-6);
+    const beats = Math.max(1, Math.ceil((when - beat) / (4 / at.den)));
+    const w = $('waiting').children;
+    w[0].textContent = scene ? `${scene[0]} from bar ${barAt(to).bar}` : 'Bar ' + barAt(to).bar + '.' + barAt(to).beat;
+    w[1].textContent = beats === 1 ? 'in 1 beat' : `in ${beats} beats`;
+    $('target').style.left = pct(to);
+  }
+
+  $('head').style.left = pct(beat);
+  [...$('lane').children].forEach((b, i) => {
+    const [, start, len] = list[i];
+    b.className = i === current ? 'now' : start + len <= beat ? 'past' : '';
+    if (jump && Math.abs(jump[0] - start) < 1e-6) b.classList.add('target');
+    b.firstChild.style.width = i === current ? 100 * (beat - start) / len + '%' : '0';
+  });
+
+  const left = show.songs.reduce((sum, s, i) => {
+    const index = show.songs.findIndex(x => x.name === show.song);
+    return sum + (s.secs == null || (index >= 0 && i < index) ? 0 : i === index ? s.secs - secs : s.secs);
+  }, 0);
+  $('left').textContent = Math.max(0, Math.ceil(left / 60)) + ' min left';
+
+  // What each keyboard plays now, and when that changes. Out of reach, the song's patch changes
+  // tell what plays.
+  const playing = ([bus, patch]) => {
+    const last = show.patches.filter(p => p[1] === bus && p[0] <= beat).sort((a, b) => b[0] - a[0])[0];
+    return [bus, last ? last[2] : patch];
+  };
+  const cards = (online ? now.live : now.live.map(playing)).map(([bus, patch]) => {
+    const change = show.patches.filter(p => p[0] > beat && p[1] === bus && p[2] !== patch).sort((a, b) => a[0] - b[0])[0];
+    return [bus === show.any ? 'Any keyboard' : bus, patch, change ? `Switches to ${change[2]} at bar ${barAt(change[0]).bar}` : 'Stays on for the rest of the song'];
+  });
+  if (!cards.length) cards.push(['Keyboards', 'Nothing playing', 'Patches switch on as the song plays']);
+  const key = JSON.stringify(cards);
+  if (key !== keysKey) {
+    keysKey = key;
+    $('keys').replaceChildren(...cards.map(c => { const d = el('div'); d.append(el('small', c[0], 'cut'), el('b', c[1], 'cut'), el('span', c[2], 'cut')); return d; }));
+  }
+}
+requestAnimationFrame(paint);
+
+// ---- Controls ----------------------------------------------------------------------------
+
+$('play').onclick = () => now && act(now.playing ? 'pause' : 'play');
+$('restart').onclick = () => act('restart');
+$('cancel').onclick = () => act('cancel');
+$('panic').onclick = () => act('panic');
+$('ruler').onclick = e => {
+  if (locked || !show) return;
+  const r = $('ruler').getBoundingClientRect();
+  act('jump', { beat: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)) * show.len, snap });
+};
+$('lock').onclick = () => {
+  locked = !locked;
+  app.classList.toggle('locked', locked);
+  $('lock').lastChild.textContent = locked ? 'Locked' : 'Lock';
+  if (locked) act('cancel');
+};
+for (const s of ['off', 'beat', 'bar', 'scene']) {
+  const b = el('button', s[0].toUpperCase() + s.slice(1), s === snap ? 'on' : '');
+  b.onclick = () => {
+    snap = s;
+    try { localStorage.setItem('snap', s); } catch {}
+    for (const o of $('snap').children) o.classList.toggle('on', o === b);
+  };
+  $('snap').append(b);
+}
+addEventListener('keydown', e => { if (e.key === ' ' && now) { e.preventDefault(); $('play').click(); } });
+addEventListener('resize', () => show && paintShow());
+</script>
+</body>
+</html>

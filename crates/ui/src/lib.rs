@@ -13,6 +13,8 @@ mod meters;
 mod midi;
 mod setlists;
 mod settings;
+#[cfg(not(target_arch = "wasm32"))]
+mod share;
 mod songs;
 mod stage;
 mod surfaces;
@@ -25,7 +27,7 @@ pub use theme::install;
 
 use backline_app::{App, Page};
 use backline_engine::Event;
-use backline_model::{BlockKind, brand};
+use backline_model::brand;
 use egui::{Align, Align2, Frame, Key, Layout, Margin, Rect, Sense, Ui, Vec2, pos2, vec2};
 use icons::Icon;
 use std::collections::HashMap;
@@ -575,16 +577,7 @@ pub(crate) fn toggle_play(app: &mut App, v: &View) {
 
 /// What keeps a song from playing as written, if anything.
 pub(crate) fn song_problem(app: &App, name: &str) -> Option<&'static str> {
-    let Some(song) = app.project.songs.get(name) else { return Some("Missing song") };
-    let Ok(flat) = backline_model::flatten(song, None) else { return Some("Scenes loop") };
-    let missing = |file: &str| !app.clips.iter().any(|c| c == file);
-    flat.iter()
-        .any(|f| match &f.kind {
-            BlockKind::Audio(a) => missing(&a.file),
-            BlockKind::Midi(m) => missing(&m.file),
-            _ => false,
-        })
-        .then_some("Missing clip")
+    app.song_problem(name)
 }
 
 /// "Opening", "Opening and Ballad", "Opening, Ballad and 3 more".

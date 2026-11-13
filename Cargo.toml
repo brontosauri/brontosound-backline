@@ -40,6 +40,14 @@ env_logger = "0.11"
 web-time = "1"
 # Decent Sampler presets (`.dspreset`) are XML.
 roxmltree = "0.21"
+# Sharing the live view: WebRTC data channels (pure Rust crypto), HTTPS to Brontosound, this
+# computer's addresses, the QR code, PINs.
+str0m = { version = "0.25", default-features = false, features = ["aws-lc-rs"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+if-addrs = "0.15"
+qrcode = { version = "0.14", default-features = false }
+getrandom = "0.4"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

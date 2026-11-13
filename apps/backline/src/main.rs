@@ -6,7 +6,7 @@
 //! backline demo DIR               write the demo project into DIR
 //! ```
 
-use backline_app::{App, demo, load_settings, mcp, settings_path};
+use backline_app::{App, demo, load_settings, mcp, settings_path, share};
 use backline_engine::Engine;
 use backline_model::brand;
 use std::path::PathBuf;
@@ -81,6 +81,7 @@ fn serve_mcp(dir: Option<PathBuf>, audio: bool) -> Result<(), String> {
     app.settings_file = settings_path();
     app.save_settings();
     let app = Arc::new(Mutex::new(app));
+    share::start(Arc::clone(&app), || {});
     mcp::serve_stdio(&app);
     app.lock().map_err(|e| e.to_string())?.save();
     Ok(())
@@ -166,6 +167,8 @@ fn desktop(arg: Option<PathBuf>) -> Result<(), String> {
                     Err(e) => log::warn!("MCP server: {e}"),
                 }
             }
+            let ctx = cc.egui_ctx.clone();
+            share::start(Arc::clone(&app), move || ctx.request_repaint());
             Ok(Box::new(Desktop { shell }))
         }),
     );

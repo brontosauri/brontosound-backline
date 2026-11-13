@@ -2,7 +2,7 @@ use super::*;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-fn demo_app(tag: &str) -> (App, PathBuf) {
+pub(crate) fn demo_app(tag: &str) -> (App, PathBuf) {
     let dir = std::env::temp_dir().join(format!("backline-app-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     demo::write(&dir).unwrap();

@@ -13,7 +13,8 @@ backline-engine.workspace = true
 backline-app.workspace = true
 backline-ui.workspace = true
 egui.workspace = true
-eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11"] }
+# `clipboard`: copy and paste with other apps. `links`: opening a page in the browser.
+eframe = { workspace = true, features = ["default_fonts", "wgpu", "accesskit", "wayland", "x11", "clipboard", "links"] }
 rfd.workspace = true
 env_logger.workspace = true
 log.workspace = true

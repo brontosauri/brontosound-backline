@@ -118,6 +118,12 @@ pub fn tools() -> Vec<Value> {
             json!({"action": {"type": "string", "enum": ["undo", "redo"]}}),
             &["action"],
         ),
+        tool(
+            "share",
+            "Sharing the Live page with phones and tablets: returns where remotes find it, the PIN and who is connected. Set any of on, public (through Brontosound, the PIN lets anyone in; else band members only), port, new_pin (true: make another PIN), link (the band's Brontosound, like band.example: the musician then confirms at `confirm_at`, where the page shows `code`; empty unlinks), take (true: be the band's Backline again after another one took over).",
+            json!({"on": {"type": "boolean"}, "public": {"type": "boolean"}, "port": {"type": "integer"}, "new_pin": {"type": "boolean"}, "link": s, "take": {"type": "boolean"}}),
+            &[],
+        ),
         tool("scan_plugins", "Scan for installed CLAP/VST3/AU plugins (slow).", json!({}), &[]),
     ]
 }
@@ -387,6 +393,48 @@ pub fn call(app: &Arc<Mutex<App>>, name: &str, args: &Value) -> Result<Value, St
             }
             a.save();
             Ok(json!({"ok": true}))
+        }
+        "share" => {
+            let mut a = lock(app);
+            let before = a.settings.share.clone();
+            let flag = |k: &str| args.get(k).and_then(Value::as_bool);
+            if let Some(on) = flag("on") {
+                a.settings.share.on = on;
+            }
+            if let Some(public) = flag("public") {
+                a.settings.share.public = public;
+            }
+            if let Some(port) = args.get("port").and_then(Value::as_u64) {
+                a.settings.share.port =
+                    u16::try_from(port).ok().filter(|p| *p >= 1024).ok_or("port must be 1024 to 65535")?;
+            }
+            if flag("new_pin") == Some(true) {
+                a.settings.share.pin = crate::share::new_pin();
+            }
+            if let Some(address) = args.get("link").and_then(Value::as_str) {
+                a.settings.share.link = None;
+                a.share.linking = match address {
+                    "" => None,
+                    _ => Some(crate::share::Linking::new(address).ok_or("`link` is an address like band.example")?),
+                };
+            }
+            if flag("take") == Some(true) {
+                a.share.take = true;
+            }
+            if a.settings.share != before {
+                a.save_settings();
+            }
+            let (share, status) = (&a.settings.share, &a.share);
+            let remotes: Vec<Value> =
+                status.remotes.iter().map(|r| json!({"name": r.name, "direct": r.direct, "through": if r.here { "this network" } else { "brontosound" }})).collect();
+            Ok(json!({
+                "on": share.on, "port": share.port, "pin": share.pin, "public": share.public,
+                "addresses": status.lan, "problem": status.lan_error,
+                "confirm_at": status.linking.as_ref().map(crate::share::Linking::page),
+                "code": status.linking.as_ref().map(crate::share::Linking::code),
+                "brontosound": share.link.as_ref().map(|l| json!({"url": l.url, "state": format!("{:?}", status.link).to_lowercase()})),
+                "remotes": remotes,
+            }))
         }
         "scan_plugins" => {
             let folders = lock(app).settings.plugin_folders.clone();

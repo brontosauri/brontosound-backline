@@ -19,6 +19,11 @@ web-time.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 tiny_http.workspace = true
+str0m.workspace = true
+ureq.workspace = true
+rustls.workspace = true
+if-addrs.workspace = true
+getrandom.workspace = true
 
 [lints]
 workspace = true

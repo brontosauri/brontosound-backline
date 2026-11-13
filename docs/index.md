@@ -6,6 +6,7 @@ A live-performance rig for musicians: presets, songs, scenes, setlists, surfaces
 
 - [Concepts](guide/concepts.md): what presets, controls, surfaces, buses, blocks and scenes are.
 - [Song editor](guide/song-editor.md): the Songs section: gestures, shortcuts, tempo rules, touch.
+- [Sharing the Live page](guide/sharing.md): phones and tablets as remotes: this network, Brontosound, what happens offline.
 
 ## Instruments
 
@@ -16,6 +17,7 @@ A live-performance rig for musicians: presets, songs, scenes, setlists, surfaces
 
 - [Project format](reference/project-format.md): the project folder, file by file.
 - [MCP server](reference/mcp.md): the server for AI agents.
+- [Sharing: paths and messages](reference/share.md): how remotes reach Backline and what they say.
 
 ## Development
 

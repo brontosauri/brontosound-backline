@@ -9,6 +9,7 @@ mod health;
 mod import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mcp;
+pub mod share;
 
 pub use health::{Check, Health};
 pub use import::Imported;
@@ -168,6 +169,8 @@ pub struct App {
     pub settings_file: Option<PathBuf>,
     /// Clip files deleted this session, so undo can bring them back: path, content.
     deleted: Vec<(String, Vec<u8>)>,
+    /// How sharing the Live page is going.
+    pub share: share::Status,
 }
 
 const UNDO_LIMIT: usize = 200;
@@ -201,6 +204,7 @@ impl App {
             message: None,
             settings_file: None,
             deleted: Vec::new(),
+            share: share::Status::default(),
         };
         app.ui.setlist = app.project.meta.default_setlist.clone();
         app.ui.song = app.setlist_songs().first().cloned();
@@ -573,6 +577,27 @@ impl App {
         self.ui.setlist.as_ref().and_then(|s| self.project.setlists.get(s)).map(|s| s.songs.clone()).unwrap_or_default()
     }
 
+    /// How long a song plays, in seconds; `None` when nothing in it takes time.
+    pub fn song_seconds(&self, name: &str) -> Option<f64> {
+        let s = self.project.songs.get(name)?;
+        let secs = s.tempo_map(None).ok()?.seconds_at(s.len(None));
+        (secs >= 0.5).then_some(secs)
+    }
+
+    /// What keeps a song from playing as written, if anything.
+    pub fn song_problem(&self, name: &str) -> Option<&'static str> {
+        let Some(song) = self.project.songs.get(name) else { return Some("Missing song") };
+        let Ok(flat) = backline_model::flatten(song, None) else { return Some("Scenes loop") };
+        let missing = |file: &str| !self.clips.iter().any(|c| c == file);
+        flat.iter()
+            .any(|f| match &f.kind {
+                BlockKind::Audio(a) => missing(&a.file),
+                BlockKind::Midi(m) => missing(&m.file),
+                _ => false,
+            })
+            .then_some("Missing clip")
+    }
+
     /// Next (`+1`) or previous (`-1`) song of the setlist.
     pub fn step_song(&mut self, by: i32) {
         let songs = self.setlist_songs();
@@ -855,6 +880,19 @@ impl App {
         self.commit("Delete file");
         Ok(())
     }
+}
+
+/// The patch a song starts with.
+pub fn first_patch(song: &Song) -> Option<String> {
+    backline_model::flatten(song, None)
+        .ok()?
+        .into_iter()
+        .filter_map(|f| match f.kind {
+            BlockKind::Preset(p) => Some((f.at, p.name)),
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|x| x.1)
 }
 
 /// Clips a song plays.

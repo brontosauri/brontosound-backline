@@ -67,6 +67,8 @@ pub enum Icon {
     Warn,
     Reveal,
     Draw,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    Share,
 }
 
 /// Maps the 24-unit grid into a rect.
@@ -178,6 +180,13 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         | I::Reveal
         | I::Draw
         | I::Open => {}
+        I::Share => {
+            pen.circle((6.0, 12.0), 2.5);
+            pen.circle((17.5, 6.0), 2.5);
+            pen.circle((17.5, 18.0), 2.5);
+            pen.line(&[(8.2, 10.8), (15.3, 7.2)]);
+            pen.line(&[(8.2, 13.2), (15.3, 16.8)]);
+        }
         I::Soundcheck => {
             pen.circle((12.0, 12.0), 9.0);
             pen.line(&[(8.0, 12.5), (10.7, 15.2), (16.5, 9.5)]);

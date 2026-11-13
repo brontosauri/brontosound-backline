@@ -8,7 +8,7 @@ use crate::timeline::{self, Pane};
 use crate::widgets::{self, Look};
 use crate::{Drag, Services, View, blocks, browser, playing, theme};
 use backline_app::App;
-use backline_model::{Block, BlockKind, MidiBlock, PresetBlock, Song, TempoMap, Timeline, flatten, unique_name};
+use backline_model::{Block, BlockKind, MidiBlock, PresetBlock, TempoMap, Timeline, unique_name};
 use egui::{Align, Align2, Frame, Layout, Margin, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 
 /// Where Play starts on the editing pages.
@@ -35,23 +35,10 @@ pub(crate) fn tempo_map(app: &App) -> TempoMap {
 
 /// How long a song plays, in seconds; `None` when nothing in it takes time.
 pub(crate) fn seconds(app: &App, name: &str) -> Option<f64> {
-    let s = app.project.songs.get(name)?;
-    let secs = s.tempo_map(None).ok()?.seconds_at(s.len(None));
-    (secs >= 0.5).then_some(secs)
+    app.song_seconds(name)
 }
 
-/// The patch a song starts with.
-pub(crate) fn first_patch(song: &Song) -> Option<String> {
-    flatten(song, None)
-        .ok()?
-        .into_iter()
-        .filter_map(|f| match f.kind {
-            BlockKind::Preset(p) => Some((f.at, p.name)),
-            _ => None,
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|x| x.1)
-}
+pub(crate) use backline_app::first_patch;
 
 /// A new song, opened with its name ready to type.
 pub(crate) fn new_song(app: &mut App, ctx: &egui::Context) {

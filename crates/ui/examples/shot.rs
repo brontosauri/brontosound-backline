@@ -2,7 +2,8 @@
 //!
 //! `cargo run -p backline-ui --example shot -- OUT_DIR [page[:song[:scene[:block]]] ...]`
 //!
-//! `SHOT_SIZE=1194x834` sets the window, `SHOT_TOUCH=1` lays out for touch.
+//! `SHOT_SIZE=1194x834` sets the window, `SHOT_TOUCH=1` lays out for touch, `SHOT_CLICK=Share`
+//! clicks what has that label first (several: comma-separated).
 
 use backline_app::{App, Page};
 use backline_engine::Engine;
@@ -53,6 +54,11 @@ fn main() -> Result<(), String> {
                 shell.ui(ui);
             });
         harness.run_steps(6);
+        for label in std::env::var("SHOT_CLICK").unwrap_or_default().split(',').filter(|l| !l.is_empty()) {
+            use egui_kittest::kittest::Queryable as _;
+            harness.get_by_label(label).click();
+            harness.run_steps(6);
+        }
         let img = harness.render()?;
         let name = spec.replace([':', ' '], "_");
         img.save(out.join(format!("{name}.png"))).map_err(|e| e.to_string())?;

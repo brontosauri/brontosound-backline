@@ -7,7 +7,7 @@
 | `backline-model` | The document: types, JSON files, scenes, tempo map, timeline edits. No audio. |
 | `backline-devices` | One registry for every device: our instruments and MIDI effects, the sampler, Soundcraft's effects, external plugins. |
 | `backline-engine` | Realtime engine: chains, sequencer, audio (cpal) and MIDI (midir) I/O, note edits. |
-| `backline-app` | The app without UI: undo, autosave, file watching, health checks, demo project, MCP server. |
+| `backline-app` | The app without UI: undo, autosave, file watching, health checks, demo project, MCP server, sharing. |
 | `backline-ui` | The egui UI. `theme.rs` is the design system: colors, shapes, Archivo (`fonts/`, OFL). |
 | `apps/backline` | Desktop binary and CLI (`mcp`, `demo`). |
 | `apps/backline-web` | WebAssembly build. |
@@ -69,6 +69,12 @@ where the tempo is the file's own.
 - **Sampler disk** (`sampler-disk`): loads sample heads and streams the rest into each
   voice's ring buffer; voices and the thread share only atomics. It also builds Decent Sampler's
   convolution engines, which the audio thread swaps in through a lock it never waits on.
+
+- **Sharing** (`share`, when on; [share.md](../reference/share.md)): the hub thread sends remotes the
+  show and the transport and runs their commands; it is the only one of these that locks `App`.
+  Around it: the web server for this network (`share-lan`), two threads that talk to Brontosound
+  (`share-link-pull`, `share-link-push`), and one for WebRTC (`share-rtc`) with a reader per network
+  socket. They pass messages over channels, so a slow network holds up nothing else.
 
 ## Plugins
 

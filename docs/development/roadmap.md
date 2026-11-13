@@ -13,6 +13,8 @@ Not done yet, roughly by value on stage:
   oscillators.
 - SFZ: the Garritan Ambience reverb and convolvers (with Sforzando's CC 91 send), `.ariax`
   presets, Scala tunings; ARIA's voice stealing (Virtuosity Drums −62 dB).
+- Sharing: remotes that only watch; chords, lyrics and automation on the Live page; a companion
+  app; IPv6 for the direct path.
 - Files: a preview level.
 - Key ranges from the keyboard (Tab to an end, arrows); keys where two layers overlap in both colors.
 - Packaging (AppImage, Flatpak, macOS, Windows installers, iOS, Android). Only Linux has been run

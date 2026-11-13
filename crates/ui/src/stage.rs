@@ -115,6 +115,8 @@ fn header(ui: &mut Ui, app: &mut App, v: &View, songs: &[String], index: Option<
             if big(ui, Icon::Panic, theme::PROBLEM, "Silence all notes", 40.0, false).clicked() {
                 app.engine.panic();
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::share::button(ui, app);
         });
     });
 }

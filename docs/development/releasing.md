@@ -23,4 +23,5 @@ Backline is GPL-3.0-or-later ([LICENSE](../../LICENSE)). The vendored Soundcraft
 MIT OR Apache-2.0 ([vendor/soundcraft/](../../vendor/soundcraft/README.md)); both licences let
 them ship inside a GPL program. A binary package must carry `LICENSE`,
 `vendor/soundcraft/NOTICE`, `vendor/soundcraft/LICENSE-MIT`, and the licence notices of the
-crates.io dependencies (MIT, Apache-2.0, MPL-2.0 for Symphonia, ...).
+crates.io dependencies (MIT, Apache-2.0, MPL-2.0 for Symphonia, ISC and BSD-3-Clause for AWS-LC,
+ CDLA-Permissive-2.0 for the root certificates, ...).

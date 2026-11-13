@@ -14,7 +14,7 @@ pub use preset::{
     Control, Curve, Layer, Preset, Slot, SlotKind, Target, find_mut, parent_mut, path_to, walk, walk_mut,
 };
 pub use project::{Doc, Meta, Note, Project, Setlist, write_atomic};
-pub use settings::{AudioBus, AudioSettings, Controller, MidiBus, MidiCtl, MidiOut, MidiSource, Settings};
+pub use settings::{AudioBus, AudioSettings, Controller, Link, MidiBus, MidiCtl, MidiOut, MidiSource, Settings, Share};
 pub use song::{
     AudioBlock, Block, BlockKind, BlockRef, Fade, Flat, MidiBlock, Overlap, PresetBlock, Song, TempoBlock, TempoMap,
     TempoPoint, TempoUse, Timeline, Warp, WarpMarker, WarpMode, bar_len, flatten,

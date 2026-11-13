@@ -26,6 +26,45 @@ pub struct Settings {
     pub library_folders: Vec<PathBuf>,
     /// Port of the MCP HTTP endpoint of the running app; `None` disables it.
     pub mcp_port: Option<u16>,
+    /// The Live page, shared with phones and tablets.
+    pub share: Share,
+}
+
+/// Sharing the Live page with remotes: browsers on phones and tablets that show it and drive it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Share {
+    pub on: bool,
+    /// Port of the page on this network.
+    pub port: u16,
+    /// What a remote types to get in; made when sharing first turns on.
+    pub pin: String,
+    /// The band's Brontosound, once linked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub link: Option<Link>,
+    /// Through Brontosound the PIN lets anyone in; else band members only.
+    pub public: bool,
+}
+
+impl Default for Share {
+    fn default() -> Self {
+        Self { on: false, port: 7707, pin: String::new(), link: None, public: false }
+    }
+}
+
+/// A Brontosound server and the token it gave this computer.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Link {
+    /// `https://band.example`
+    pub url: String,
+    pub token: String,
+}
+
+impl Link {
+    /// `band.example`
+    pub fn host(&self) -> &str {
+        self.url.split_once("://").map_or(self.url.as_str(), |x| x.1)
+    }
 }
 
 impl Default for Settings {
@@ -41,6 +80,7 @@ impl Default for Settings {
             plugin_folders: Vec::new(),
             library_folders: Vec::new(),
             mcp_port: Some(7700),
+            share: Share::default(),
         }
     }
 }

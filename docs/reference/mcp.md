@@ -31,6 +31,7 @@ The HTTP endpoint listens on 127.0.0.1 only; the port and on/off switch are in S
 | `transport` | play, stop, seek, jump at the next beat/bar/scene, cancel it, cue a song or scene. |
 | `health` | The pre-show checklist with fixes. |
 | `history` | Undo or redo. |
+| `share` | [Sharing the Live page](../guide/sharing.md): on/off, PIN, Brontosound link; returns addresses and who is connected. |
 | `scan_plugins` | Scan for installed plugins. |
 
 Documents are the files of [project-format.md](project-format.md); edit them by reading, changing
