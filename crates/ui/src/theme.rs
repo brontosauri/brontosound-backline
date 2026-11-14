@@ -1,4 +1,5 @@
-//! The design system: colors, type and shapes. Dark by default: it is used on dark stages.
+//! The design system: colors, type and shapes. Dark by default: it is used on dark stages. Light
+//! matches Brontosound.
 
 use backline_devices::Kind;
 use backline_model::BlockKind;
@@ -9,68 +10,97 @@ use egui::{
     Pos2, Rect, RichText, Shadow, Stroke, Visuals,
 };
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-// Surfaces, darkest to lightest. Fields sink below the panel; buttons rise above it.
-pub const FIELD: Color32 = hex(0x11121B);
-pub const GROUND: Color32 = hex(0x181823);
-/// The strip the timeline's tabs sit on.
-pub const GROUND_DEEP: Color32 = hex(0x161620);
-pub const PANEL: Color32 = hex(0x1F1F2B);
-pub const CARD: Color32 = hex(0x282936);
-pub const HOVER: Color32 = hex(0x323341);
-pub const LINE: Color32 = hex(0x383948);
-/// Panel borders and dividers.
-pub const EDGE: Color32 = hex(0x2C2C3A);
-pub const RAISED: Color32 = hex(0x2E2F3D);
-pub const RAISED_HOVER: Color32 = hex(0x3A3B4D);
-pub const GHOST_HOVER: Color32 = hex(0x2B2C3A);
-/// Dashed drop zones, empty knob rings.
-pub const DASH: Color32 = hex(0x46485C);
-/// Dashed outlines that must stand out: what pick mode can pick.
-pub const DASH_STRONG: Color32 = hex(0x55566C);
-/// Neutral value fills (sliders, faders).
-pub const VALUE: Color32 = hex(0x8E90A8);
-pub const FIELD_HOVER: Color32 = hex(0x4A4B5E);
-pub const NAV_HOVER: Color32 = hex(0x232432);
-/// Timeline: labelled bars, other bars, beats.
-pub const RULER_MAJOR: Color32 = hex(0x44465A);
-pub const GRID_BAR: Color32 = hex(0x262633);
-pub const GRID_BEAT: Color32 = hex(0x20202B);
-/// Menus: their fill and border, the second line of a row.
-pub const MENU: Color32 = hex(0x2A2B39);
-pub const MENU_LINE: Color32 = hex(0x3E3F52);
-pub const DETAIL: Color32 = hex(0xA9ABBF);
-pub const MENU_HOVER: Color32 = hex(0x343546);
-pub const MENU_SELECTED: Color32 = hex(0x3A3B4E);
-pub const KEY_WHITE: Color32 = hex(0xE6E6EE);
-pub const KEY_BLACK: Color32 = hex(0x23232E);
-pub const KEY_EDGE: Color32 = hex(0xA3A4B5);
-pub const KEY_LABEL: Color32 = hex(0x5C5D70);
+/// Light colors are on; else dark. Stage mode is always dark: [`apply`] sets this every frame.
+static LIGHT: AtomicBool = AtomicBool::new(false);
 
-pub const TEXT: Color32 = hex(0xEDEEF5);
-pub const TEXT2: Color32 = hex(0xB7B9CB);
-pub const TEXT3: Color32 = hex(0x9899AE);
-/// Handles, played songs.
-pub const FAINT: Color32 = hex(0x6F7088);
+pub fn light() -> bool {
+    LIGHT.load(Ordering::Relaxed)
+}
 
-/// The one main action, the selection, and anything mapped to hardware.
-pub const ACCENT: Color32 = hex(0xFCA942);
-pub const ACCENT_HOVER: Color32 = hex(0xFFB95E);
-pub const ACCENT_FILL: Color32 = hex(0x55350D);
-pub const ACCENT_EDGE: Color32 = hex(0x9A6420);
-pub const ACCENT_TEXT: Color32 = hex(0xFFC469);
-pub const ON_ACCENT: Color32 = hex(0x1E1405);
-pub const READY: Color32 = hex(0x61DA92);
-pub const READY_FILL: Color32 = hex(0x1B412A);
-pub const PROBLEM: Color32 = hex(0xF66C6D);
-pub const PROBLEM_FILL: Color32 = hex(0x542525);
-pub const PROBLEM_EDGE: Color32 = hex(0x6B3036);
-pub const PROBLEM_TEXT: Color32 = hex(0xFF9C9C);
-pub const PROBLEM_LIGHT: Color32 = hex(0xFFD2D2);
+/// `dark` or `light`, as the colors are now.
+pub fn pick(dark: u32, light: u32) -> Color32 {
+    hex(if self::light() { light } else { dark })
+}
+
+/// One function per color: its dark and its light value.
+macro_rules! palette {
+    ($($(#[$doc:meta])* $name:ident $dark:literal $light:literal)*) => {
+        $($(#[$doc])* pub fn $name() -> Color32 { pick($dark, $light) })*
+    };
+}
+
+palette! {
+    // Surfaces. Dark: darkest to lightest, fields sink below the panel. Light: white panels on grey.
+    field 0x0F131A 0xF7F8FA
+    ground 0x151922 0xEEF0F3
+    /// The strip the timeline's tabs sit on.
+    ground_deep 0x13171F 0xE7EAEE
+    panel 0x1C202A 0xFFFFFF
+    card 0x252A35 0xF3F4F6
+    hover 0x2F343F 0xE5E7EB
+    line 0x353B46 0xD1D5DB
+    /// Panel borders and dividers.
+    edge 0x282E39 0xE2E4E8
+    raised 0x2B303B 0xEAECEF
+    raised_hover 0x363D4B 0xE1E4E8
+    ghost_hover 0x282D39 0xE9EBEE
+    /// Dashed drop zones, empty knob rings.
+    dash 0x434A5A 0xC9CED6
+    /// Dashed outlines that must stand out: what pick mode can pick.
+    dash_strong 0x52586A 0x9CA3AF
+    /// Neutral value fills (sliders, faders).
+    value 0x8992A5 0x6B7280
+    field_hover 0x474D5C 0x9CA3AF
+    nav_hover 0x202531 0xE4E7EB
+    /// Timeline: labelled bars, other bars, beats.
+    ruler_major 0x414858 0xC4C9D1
+    grid_bar 0x20252F 0xECEEF1
+    grid_beat 0x1D212A 0xF3F4F6
+    /// Menus: their fill and border, the second line of a row.
+    menu 0x272C38 0xFFFFFF
+    menu_line 0x3B4150 0xD1D5DB
+    detail 0xA4ADBD 0x5F6673
+    menu_hover 0x313744 0xF3F4F6
+    menu_selected 0x373D4C 0xE5E7EB
+    key_white 0xE4E7ED 0xFFFFFF
+    key_black 0x20242D 0x2B2F38
+    key_edge 0x9FA6B3 0xC8CDD4
+    key_label 0x575F6E 0x6B7280
+
+    text1 0xECEFF4 0x111827
+    text2 0xB3BBC9 0x4B5563
+    text3 0x939BAC 0x5F6673
+    /// Handles, played songs.
+    faint 0x6A7286 0x9CA3AF
+
+    /// The one main action, the selection, and anything mapped to hardware.
+    accent 0xFF7D44 0xEB4F27
+    accent_hover 0xFF9563 0xD9441E
+    accent_fill 0x552615 0xFFE9E2
+    accent_edge 0x9A4422 0xF2A48F
+    accent_text 0xFFAC7E 0xB93F1F
+    on_accent 0x1D0D07 0xFFFFFF
+    ready 0x61DA92 0x15803D
+    ready_fill 0x1B412A 0xDCFCE7
+    problem 0xF66C6D 0xC81E1E
+    problem_fill 0x542525 0xFDE8E8
+    problem_edge 0x6B3036 0xF8B4B4
+    problem_text 0xFF9C9C 0xB91C1C
+    problem_light 0xFFD2D2 0x771D1D
+
+    /// The top bar: charcoal in light mode, like Brontosound's.
+    header 0x151922 0x33302D
+    header_hover 0x252A35 0x4A4642
+    header_rule 0x282E39 0x57534E
+    on_header 0xECEFF4 0xFFFFFF
+    on_header_muted 0x939BAC 0xD6D3D1
+}
 
 /// One color family per kind of thing, the same on every screen.
 #[derive(Clone, Copy, PartialEq)]
@@ -87,36 +117,64 @@ pub struct Signal {
     pub text: Color32,
 }
 
-pub const INSTRUMENT: Signal =
-    Signal { color: hex(0xC39DEE), fill: hex(0x4B3860), tile: hex(0x392C47), edge: hex(0x6E5596), text: hex(0xDCC6FA) };
-pub const AUDIO: Signal =
-    Signal { color: hex(0x51CADE), fill: hex(0x0E4B54), tile: hex(0x11393F), edge: hex(0x1C6672), text: hex(0xA6E6F0) };
-pub const MIDI: Signal =
-    Signal { color: hex(0xF18DB5), fill: hex(0x5F3244), tile: hex(0x472834), edge: hex(0x7A4560), text: hex(0xF7B9D2) };
-pub const SCENE: Signal =
-    Signal { color: hex(0x85ABF0), fill: hex(0x2D4268), tile: hex(0x25334C), edge: hex(0x44609A), text: hex(0xCFDDFA) };
-pub const TEMPO: Signal = Signal { color: TEXT2, fill: HOVER, tile: HOVER, edge: hex(0x4A4B60), text: hex(0xD3D5E2) };
+const fn signal(color: u32, fill: u32, tile: u32, edge: u32, text: u32) -> Signal {
+    Signal { color: hex(color), fill: hex(fill), tile: hex(tile), edge: hex(edge), text: hex(text) }
+}
+
+pub fn instrument() -> Signal {
+    match light() {
+        false => signal(0xC39DEE, 0x4B3860, 0x392C47, 0x6E5596, 0xDCC6FA),
+        true => signal(0x885CB4, 0xEADCFB, 0xF4ECFF, 0xC4A6E8, 0x5B3587),
+    }
+}
+pub fn audio() -> Signal {
+    match light() {
+        false => signal(0x51CADE, 0x0E4B54, 0x11393F, 0x1C6672, 0xA6E6F0),
+        true => signal(0x00879D, 0xC5EFF7, 0xDCF6FB, 0x7DCCDA, 0x005865),
+    }
+}
+pub fn midi() -> Signal {
+    match light() {
+        false => signal(0xF18DB5, 0x5F3244, 0x472834, 0x7A4560, 0xF7B9D2),
+        true => signal(0xB44879, 0xFFDAE8, 0xFFE9F1, 0xE8A9C0, 0x802650),
+    }
+}
+pub fn scene() -> Signal {
+    match light() {
+        false => signal(0x85ABF0, 0x2D4268, 0x25334C, 0x44609A, 0xCFDDFA),
+        true => signal(0x4A72BD, 0xD6E7FF, 0xE6F1FF, 0xA2BEF2, 0x224993),
+    }
+}
+pub fn tempo() -> Signal {
+    Signal {
+        color: text2(),
+        fill: hover(),
+        tile: hover(),
+        edge: pick(0x474D5E, 0xC4C9D1),
+        text: pick(0xCED7E0, 0x374151),
+    }
+}
 
 pub fn kind(kind: Option<Kind>) -> Signal {
     match kind {
-        Some(Kind::MidiEffect) => MIDI,
-        Some(Kind::AudioEffect) => AUDIO,
-        _ => INSTRUMENT,
+        Some(Kind::MidiEffect) => midi(),
+        Some(Kind::AudioEffect) => audio(),
+        _ => instrument(),
     }
 }
 
 pub fn block(kind: &BlockKind) -> Signal {
     match kind {
-        BlockKind::Preset(_) => INSTRUMENT,
-        BlockKind::Audio(_) => AUDIO,
-        BlockKind::Midi(_) => MIDI,
-        BlockKind::Tempo(_) => TEMPO,
-        BlockKind::Scene(_) => SCENE,
+        BlockKind::Preset(_) => instrument(),
+        BlockKind::Audio(_) => audio(),
+        BlockKind::Midi(_) => midi(),
+        BlockKind::Tempo(_) => tempo(),
+        BlockKind::Scene(_) => scene(),
     }
 }
 
 pub fn status(ok: bool) -> Color32 {
-    if ok { READY } else { PROBLEM }
+    if ok { ready() } else { problem() }
 }
 
 /// Archivo, variable in weight (`wght` 100–900) and width (`wdth` 62–125).
@@ -243,38 +301,58 @@ fn fonts() -> FontDefinitions {
 
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
-    ctx.set_theme(egui::Theme::Dark);
-    let mut v = Visuals::dark();
-    v.panel_fill = GROUND;
-    v.window_fill = hex(0x2A2B39);
-    v.window_stroke = Stroke::new(1.0, hex(0x3E3F52));
+    style(ctx);
+}
+
+/// Switches between dark and light colors; cheap when nothing changes.
+pub fn apply(ctx: &egui::Context, light: bool) {
+    if LIGHT.swap(light, Ordering::Relaxed) != light {
+        style(ctx);
+    }
+}
+
+/// egui's own colors and spacing, from the palette.
+fn style(ctx: &egui::Context) {
+    ctx.set_theme(if light() { egui::Theme::Light } else { egui::Theme::Dark });
+    let mut v = if light() { Visuals::light() } else { Visuals::dark() };
+    v.panel_fill = ground();
+    v.window_fill = menu();
+    v.window_stroke = Stroke::new(1.0, menu_line());
     v.window_corner_radius = CornerRadius::same(10);
     v.menu_corner_radius = CornerRadius::same(10);
-    let shadow = Shadow { offset: [0, 14], blur: 32, spread: 0, color: Color32::from_black_alpha(140) };
+    let shadow = Shadow {
+        offset: [0, 14],
+        blur: 32,
+        spread: 0,
+        color: Color32::from_black_alpha(if light() { 40 } else { 140 }),
+    };
     v.popup_shadow = shadow;
     v.window_shadow = shadow;
-    v.extreme_bg_color = FIELD;
-    v.text_edit_bg_color = Some(FIELD);
-    v.faint_bg_color = CARD;
-    v.code_bg_color = FIELD;
-    v.selection.bg_fill = ACCENT_FILL;
-    v.selection.stroke = Stroke::new(1.0, ACCENT);
-    v.hyperlink_color = ACCENT_TEXT;
-    v.warn_fg_color = ACCENT;
-    v.error_fg_color = PROBLEM;
+    v.extreme_bg_color = field();
+    v.text_edit_bg_color = Some(field());
+    v.faint_bg_color = card();
+    v.code_bg_color = field();
+    v.selection.bg_fill = accent_fill();
+    v.selection.stroke = Stroke::new(1.0, accent());
+    v.hyperlink_color = accent_text();
+    v.warn_fg_color = accent();
+    v.error_fg_color = problem();
     v.override_text_color = None;
     let w = &mut v.widgets;
-    w.noninteractive.bg_fill = PANEL;
-    w.noninteractive.weak_bg_fill = PANEL;
-    w.noninteractive.bg_stroke = Stroke::new(1.0, EDGE);
-    w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
-    for (s, fill) in
-        [(&mut w.inactive, RAISED), (&mut w.hovered, RAISED_HOVER), (&mut w.active, HOVER), (&mut w.open, HOVER)]
-    {
+    w.noninteractive.bg_fill = panel();
+    w.noninteractive.weak_bg_fill = panel();
+    w.noninteractive.bg_stroke = Stroke::new(1.0, edge());
+    w.noninteractive.fg_stroke = Stroke::new(1.0, text1());
+    for (s, fill) in [
+        (&mut w.inactive, raised()),
+        (&mut w.hovered, raised_hover()),
+        (&mut w.active, hover()),
+        (&mut w.open, hover()),
+    ] {
         s.bg_fill = fill;
         s.weak_bg_fill = fill;
         s.bg_stroke = Stroke::NONE;
-        s.fg_stroke = Stroke::new(1.5, TEXT);
+        s.fg_stroke = Stroke::new(1.5, text1());
         s.corner_radius = CornerRadius::same(8);
         s.expansion = 0.0;
     }

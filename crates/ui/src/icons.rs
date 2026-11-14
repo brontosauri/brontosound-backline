@@ -69,6 +69,10 @@ pub enum Icon {
     Draw,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Share,
+    Sun,
+    Moon,
+    Maximize,
+    Restore,
 }
 
 /// Maps the 24-unit grid into a rect.
@@ -254,6 +258,23 @@ pub fn paint(p: &Painter, rect: Rect, icon: Icon, color: Color32) {
         I::Close => {
             pen.line(&[(6.0, 6.0), (18.0, 18.0)]);
             pen.line(&[(18.0, 6.0), (6.0, 18.0)]);
+        }
+        I::Sun => {
+            pen.circle((12.0, 12.0), 4.0);
+            for i in 0..8 {
+                let a = i as f32 * PI / 4.0;
+                let (c, s) = (a.cos(), a.sin());
+                pen.line(&[(12.0 + 6.5 * c, 12.0 + 6.5 * s), (12.0 + 9.0 * c, 12.0 + 9.0 * s)]);
+            }
+        }
+        I::Moon => {
+            pen.arc(&[], (12.0, 12.0), 8.0, 0.209, 4.503, &[]);
+            pen.arc(&[], (16.5, 7.5), 7.0, 3.637, 1.075, &[]);
+        }
+        I::Maximize => pen.rect(6.0, 6.0, 12.0, 12.0, 2.5),
+        I::Restore => {
+            pen.rect(4.0, 8.0, 12.0, 12.0, 2.0);
+            pen.line(&[(8.0, 8.0), (8.0, 4.0), (20.0, 4.0), (20.0, 16.0), (16.0, 16.0)]);
         }
         I::Search => {
             pen.circle((11.0, 11.0), 6.5);
@@ -459,8 +480,8 @@ fn strokes(icon: Icon) -> &'static [&'static [Pt]] {
 pub fn logo(p: &Painter, rect: Rect) {
     let s = rect.width() / 26.0;
     let at = |x: f32, y: f32| rect.min + vec2(x, y) * s;
-    p.rect_filled(rect, 7.0 * s, crate::theme::ACCENT);
-    let stroke = PathStroke::new(2.2 * s, crate::theme::ON_ACCENT);
+    p.rect_filled(rect, 7.0 * s, crate::theme::accent());
+    let stroke = PathStroke::new(2.2 * s, crate::theme::on_accent());
     for [a, b, c, d] in [
         [(5.0, 17.5), (7.5, 17.5), (8.2, 8.5), (11.5, 8.5)],
         [(11.5, 8.5), (14.8, 8.5), (14.5, 15.0), (17.0, 15.0)],

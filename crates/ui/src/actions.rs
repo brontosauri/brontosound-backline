@@ -1122,7 +1122,7 @@ fn confirm(ctx: &Context, v: &mut View, name: &str, body: &str, go: impl FnOnce(
         ui.set_width(380.0);
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.label(theme::t(format!("Delete {name}?"), 16.0, 650.0));
-        ui.add(egui::Label::new(theme::t(body, 13.5, 400.0).color(theme::TEXT2)).wrap());
+        ui.add(egui::Label::new(theme::t(body, 13.5, 400.0).color(theme::text2())).wrap());
         ui.add_space(4.0);
         ui.horizontal(|ui| answer = keys.buttons(ui, "Delete"));
     });

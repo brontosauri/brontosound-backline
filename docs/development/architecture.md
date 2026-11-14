@@ -8,7 +8,7 @@
 | `backline-devices` | One registry for every device: our instruments and MIDI effects, the sampler, Soundcraft's effects, external plugins. |
 | `backline-engine` | Realtime engine: chains, sequencer, audio (cpal) and MIDI (midir) I/O, note edits. |
 | `backline-app` | The app without UI: undo, autosave, file watching, health checks, demo project, MCP server, sharing. |
-| `backline-ui` | The egui UI. `theme.rs` is the design system: colors, shapes, Archivo (`fonts/`, OFL). |
+| `backline-ui` | The egui UI. `theme.rs` is the design system: colors (dark and light, one function each), shapes, Archivo (`fonts/`, OFL). `window.rs` draws the desktop window's frame. |
 | `apps/backline` | Desktop binary and CLI (`mcp`, `demo`). |
 | `apps/backline-web` | WebAssembly build. |
 

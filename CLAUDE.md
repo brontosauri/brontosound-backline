@@ -72,5 +72,6 @@ cargo run -p backline-ui --example shot -- OUT_DIR home "instruments:Juno Pad:sy
 ```
 
 The `shot` example renders pages offscreen to PNG: look at the result after UI changes.
-`SHOT_SIZE=1166x806 SHOT_TOUCH=1` renders the tablet layout; `SHOT_CLICK=Share` clicks a label first.
+`SHOT_SIZE=1166x806 SHOT_TOUCH=1` renders the tablet layout; `SHOT_CLICK=Share` clicks a label first;
+`SHOT_LIGHT=1` renders light mode, `SHOT_FRAME=1` the desktop window frame.
 Linux needs `libasound2-dev`, `pkg-config` and a C compiler (AWS-LC, the cryptography behind sharing).

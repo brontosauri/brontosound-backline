@@ -22,13 +22,14 @@ mod tempo;
 mod theme;
 mod timeline;
 mod widgets;
+mod window;
 
 pub use theme::install;
 
 use backline_app::{App, Page};
 use backline_engine::Event;
 use backline_model::brand;
-use egui::{Align, Align2, Frame, Key, Layout, Margin, Rect, Sense, Ui, Vec2, pos2, vec2};
+use egui::{Align, Align2, CornerRadius, Frame, Key, Layout, Margin, Rect, Sense, Ui, Vec2, pos2, vec2};
 use icons::Icon;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -52,6 +53,8 @@ pub struct Services {
     pub demo_dir: Option<PathBuf>,
     /// Lays out for touch even without a touch screen (previews).
     pub touch: bool,
+    /// No system title bar: the window draws its own frame and buttons (desktop).
+    pub frameless: bool,
 }
 
 /// Something dragged.
@@ -186,6 +189,8 @@ pub(crate) struct Fit {
     pub(crate) narrow: bool,
     /// Fingers: bigger targets, no hover.
     pub(crate) touch: bool,
+    /// How round the window's corners are: 0 unless it draws its own frame and isn't maximized.
+    pub(crate) round: u8,
 }
 
 /// A line at the bottom of the window.
@@ -311,7 +316,9 @@ impl Shell {
         self.view.fit = Fit {
             narrow: ctx.content_rect().width() < NARROW,
             touch: self.services.touch || ctx.input(|i| i.has_touch_screen()),
+            round: window::radius(&ctx, self.services.frameless),
         };
+        theme::apply(&ctx, app.settings.light && app.ui.page != Page::Stage);
         widgets::set_touch(&ctx, self.view.fit.touch);
         shortcuts(ui, &mut app, &mut self.view);
         browser::preview(ui.ctx(), &mut app, &mut self.view);
@@ -320,11 +327,14 @@ impl Shell {
         if self.view.page != Some(page) {
             enter(&mut app, &mut self.view, page);
         }
+        let frameless = self.services.frameless;
         if page == Page::Stage {
-            stage::show(ui, &mut app, &self.view);
+            stage::show(ui, &mut app, &self.view, frameless);
+            window::border(&ctx, frameless);
             return;
         }
-        top_bar(ui, &mut app);
+        top_bar(ui, &mut app, self.view.fit.round, frameless);
+        let round = self.view.fit.round;
         let v = &mut self.view;
         let s = &self.services;
         let (width, margin) = if v.fit.narrow {
@@ -336,7 +346,12 @@ impl Shell {
             .exact_size(width)
             .resizable(false)
             .show_separator_line(false)
-            .frame(Frame::new().fill(theme::GROUND).inner_margin(margin))
+            .frame(
+                Frame::new()
+                    .fill(theme::ground())
+                    .inner_margin(margin)
+                    .corner_radius(CornerRadius { sw: round, ..Default::default() }),
+            )
             .show(ui, |ui| {
                 if v.fit.narrow {
                     rail(ui, &mut app);
@@ -346,12 +361,17 @@ impl Shell {
             });
         if let Some(msg) = app.message.clone() {
             egui::Panel::bottom("message")
-                .frame(Frame::new().fill(theme::PROBLEM_FILL).inner_margin(Margin::symmetric(16, 8)))
+                .frame(
+                    Frame::new()
+                        .fill(theme::problem_fill())
+                        .inner_margin(Margin::symmetric(16, 8))
+                        .corner_radius(CornerRadius { se: round, ..Default::default() }),
+                )
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        widgets::tile(ui, Icon::Alert, theme::PROBLEM_FILL, theme::PROBLEM_TEXT, 22.0);
-                        ui.label(theme::t(&msg, 14.0, 500.0).color(theme::PROBLEM_LIGHT));
+                        widgets::tile(ui, Icon::Alert, theme::problem_fill(), theme::problem_text(), 22.0);
+                        ui.label(theme::t(&msg, 14.0, 500.0).color(theme::problem_light()));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             if widgets::icon_button(ui, Icon::Close, "Dismiss").clicked() {
                                 app.message = None;
@@ -361,7 +381,12 @@ impl Shell {
                 });
         }
         egui::CentralPanel::default()
-            .frame(Frame::new().fill(theme::GROUND).inner_margin(Margin { left: 4, right: 16, top: 16, bottom: 16 }))
+            .frame(
+                Frame::new()
+                    .fill(theme::ground())
+                    .inner_margin(Margin { left: 4, right: 16, top: 16, bottom: 16 })
+                    .corner_radius(CornerRadius { se: round, ..Default::default() }),
+            )
             .show(ui, |ui| match page {
                 Page::Home => home::show(ui, &mut app),
                 Page::Instruments => instruments::show(ui, &mut app, v, s),
@@ -381,6 +406,7 @@ impl Shell {
         }
         actions::dialogs(&ctx, &mut app, v);
         toast(&ctx, &mut app, v);
+        window::border(&ctx, frameless);
     }
 }
 
@@ -438,9 +464,9 @@ fn toast(ctx: &egui::Context, app: &mut App, v: &mut View) {
                         let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 64.0, 30.0), Sense::click());
                         let p = ui.painter();
                         if resp.hovered() {
-                            p.rect_filled(rect, 7.0, theme::MENU_HOVER);
+                            p.rect_filled(rect, 7.0, theme::menu_hover());
                         }
-                        p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::ACCENT_TEXT);
+                        p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::accent_text());
                         widgets::kbd(p, pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, &key);
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Undo"));
                         undo = resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
@@ -591,25 +617,30 @@ pub(crate) fn list_names(names: &[String]) -> String {
     }
 }
 
-fn top_bar(ui: &mut Ui, app: &mut App) {
-    egui::Panel::top("top").exact_size(56.0).resizable(false).frame(Frame::new().fill(theme::GROUND)).show(ui, |ui| {
+fn top_bar(ui: &mut Ui, app: &mut App, round: u8, frameless: bool) {
+    let frame = Frame::new().fill(theme::header()).corner_radius(window::top(round));
+    egui::Panel::top("top").exact_size(56.0).resizable(false).show_separator_line(false).frame(frame).show(ui, |ui| {
         let full = ui.max_rect();
+        if frameless {
+            let bar = ui.interact(full, ui.scope_id().with("move"), Sense::click_and_drag());
+            window::drag(ui, &bar);
+        }
         let p = ui.painter();
-        let logo = Rect::from_min_size(pos2(full.left() + 20.0, full.center().y - 13.0), Vec2::splat(26.0));
+        // In dark mode the bar and the page share a color: a rule between them.
+        if !theme::light() {
+            p.hline(full.x_range(), full.bottom() - 0.5, egui::Stroke::new(1.0, theme::edge()));
+        }
+        let logo = Rect::from_min_size(pos2(full.left() + 18.0, full.center().y - 14.0), Vec2::splat(28.0));
         icons::logo(p, logo);
-        theme::text(
-            p,
-            pos2(logo.right() + 10.0, full.center().y),
-            Align2::LEFT_CENTER,
-            brand::SHORT,
-            16.0,
-            700.0,
-            theme::TEXT,
-        );
-        let rest = Rect::from_min_max(pos2(full.left() + 160.0, full.top()), pos2(full.right() - 16.0, full.bottom()));
+        let (y, name) = (full.center().y, brand::SHORT);
+        theme::text(p, pos2(logo.right() + 10.0, y), Align2::LEFT_CENTER, name, 16.0, 700.0, theme::on_header());
+        let rest = Rect::from_min_max(pos2(full.left() + 160.0, full.top()), pos2(full.right() - 10.0, full.bottom()));
         widgets::region(ui, rest, |ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
+                if frameless {
+                    window::controls(ui);
+                }
+                ui.spacing_mut().item_spacing.x = 10.0;
                 if widgets::primary(ui, None, "Go live").on_hover_text("Stage mode: big, simple, hands-off").clicked() {
                     app.set_page(Page::Stage);
                 }
@@ -617,12 +648,31 @@ fn top_bar(ui: &mut Ui, app: &mut App) {
                 if status_link(ui, problems).clicked() {
                     app.set_page(Page::Home);
                 }
+                if mode_switch(ui, app.settings.light).clicked() {
+                    app.settings.light = !app.settings.light;
+                    app.save_settings();
+                }
                 if app.is_dirty() {
-                    widgets::label(ui, "Saving…");
+                    ui.label(theme::t("Saving…", 12.5, 400.0).color(theme::on_header_muted()));
                 }
             });
         });
     });
+}
+
+/// The moon in light mode, the sun in dark mode: switches between them.
+fn mode_switch(ui: &mut Ui, light: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+    let p = ui.painter();
+    if resp.hovered() {
+        p.circle_filled(rect.center(), 18.0, theme::header_hover());
+    }
+    let icon = if light { Icon::Moon } else { Icon::Sun };
+    let color = if resp.hovered() { theme::on_header() } else { theme::on_header_muted() };
+    icons::paint(p, Rect::from_center_size(rect.center(), Vec2::splat(18.0)), icon, color);
+    let label = if light { "Dark mode" } else { "Light mode" };
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// "2 to fix" with a red light, or "Ready" with a green one.
@@ -632,10 +682,12 @@ fn status_link(ui: &mut Ui, problems: usize) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 40.0, 36.0), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(rect, 8.0, theme::CARD);
+        p.rect_filled(rect, 8.0, theme::header_hover());
     }
-    p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 4.0, theme::status(problems == 0));
-    p.galley(pos2(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
+    // Brighter than `ready` and `problem`: the bar is charcoal in light mode too.
+    let dot = if problems == 0 { theme::pick(0x61DA92, 0x4ADE80) } else { theme::pick(0xF66C6D, 0xF05252) };
+    p.circle_filled(pos2(rect.left() + 16.0, rect.center().y), 4.0, dot);
+    p.galley(pos2(rect.left() + 28.0, rect.center().y - g.size().y / 2.0), g, theme::on_header());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Open the soundcheck")
 }
 
@@ -680,16 +732,16 @@ fn rail(ui: &mut Ui, app: &mut App) {
         let on = app.ui.page == page;
         let p = ui.painter();
         if on || resp.hovered() {
-            p.rect_filled(rect, 12.0, if on { theme::HOVER } else { theme::NAV_HOVER });
+            p.rect_filled(rect, 12.0, if on { theme::hover() } else { theme::nav_hover() });
         }
         let r = Rect::from_center_size(rect.center(), Vec2::splat(22.0));
-        icons::paint(p, r, icon, if on { theme::ACCENT } else { theme::TEXT2 });
+        icons::paint(p, r, icon, if on { theme::accent() } else { theme::text2() });
         if page == Page::Home && problems > 0 {
-            p.circle_filled(rect.right_top() + vec2(-11.0, 11.0), 4.0, theme::PROBLEM);
+            p.circle_filled(rect.right_top() + vec2(-11.0, 11.0), 4.0, theme::problem());
         }
         if page == Page::Songs && !on && playing(app) {
             let r = Rect::from_center_size(rect.right_bottom() + vec2(-11.0, -11.0), Vec2::splat(11.0));
-            icons::paint(p, r, Icon::Play, theme::ACCENT);
+            icons::paint(p, r, Icon::Play, theme::accent());
         }
         resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Link, true, on, page.label()));
         if resp.clicked() {
@@ -752,11 +804,11 @@ fn nav(ui: &mut Ui, app: &mut App, page: Page, icon: Icon, count: Option<usize>,
     let hot = resp.hovered();
     let p = ui.painter();
     if on || hot {
-        p.rect_filled(rect, 10.0, if on { theme::CARD } else { theme::NAV_HOVER });
+        p.rect_filled(rect, 10.0, if on { theme::card() } else { theme::nav_hover() });
     }
-    let fg = if on || hot { theme::TEXT } else { theme::TEXT2 };
+    let fg = if on || hot { theme::text1() } else { theme::text2() };
     let icon_rect = Rect::from_min_size(pos2(rect.left() + 12.0, rect.center().y - 10.0), Vec2::splat(20.0));
-    icons::paint(p, icon_rect, icon, if on { theme::ACCENT } else { fg });
+    icons::paint(p, icon_rect, icon, if on { theme::accent() } else { fg });
     let weight = if on { 600.0 } else { 550.0 };
     theme::text(p, pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, page.label(), 14.0, weight, fg);
     // A song keeps playing while you're elsewhere: Songs says so instead of its count.
@@ -764,10 +816,10 @@ fn nav(ui: &mut Ui, app: &mut App, page: Page, icon: Icon, count: Option<usize>,
         widgets::badge(p, pos2(rect.right() - 22.0, rect.center().y), problems);
     } else if page == Page::Songs && !on && playing(app) {
         let r = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(12.0));
-        icons::paint(p, r, Icon::Play, theme::ACCENT);
+        icons::paint(p, r, Icon::Play, theme::accent());
     } else if let Some(n) = count {
         let pos = pos2(rect.right() - 12.0, rect.center().y);
-        theme::text(p, pos, Align2::RIGHT_CENTER, &n.to_string(), 12.0, 400.0, theme::TEXT3);
+        theme::text(p, pos, Align2::RIGHT_CENTER, &n.to_string(), 12.0, 400.0, theme::text3());
     }
     if resp.clicked() {
         app.set_page(page);
@@ -780,17 +832,17 @@ fn cpu(ui: &mut Ui, load: f32) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let p = ui.painter();
     let y = rect.center().y;
-    let label = theme::text(p, pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, "CPU", 12.0, 400.0, theme::TEXT3);
+    let label = theme::text(p, pos2(rect.left() + 12.0, y), Align2::LEFT_CENTER, "CPU", 12.0, 400.0, theme::text3());
     let pct = format!("{:.0}%", load * 100.0);
-    let value = theme::text(p, pos2(rect.right() - 12.0, y), Align2::RIGHT_CENTER, &pct, 12.0, 400.0, theme::TEXT3);
+    let value = theme::text(p, pos2(rect.right() - 12.0, y), Align2::RIGHT_CENTER, &pct, 12.0, 400.0, theme::text3());
     let bar = Rect::from_min_max(pos2(label.right() + 10.0, y - 2.0), pos2(value.left() - 10.0, y + 2.0));
-    p.rect_filled(bar, 2.0, theme::CARD);
+    p.rect_filled(bar, 2.0, theme::card());
     let color = if load > 0.85 {
-        theme::PROBLEM
+        theme::problem()
     } else if load > 0.6 {
-        theme::ACCENT
+        theme::accent()
     } else {
-        theme::READY
+        theme::ready()
     };
     let fill = Rect::from_min_size(bar.min, vec2(bar.width() * load.clamp(0.0, 1.0), bar.height()));
     p.rect_filled(fill, 2.0, color);

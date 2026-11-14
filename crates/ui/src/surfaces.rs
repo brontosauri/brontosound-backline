@@ -10,9 +10,15 @@ use egui::{
     Align, Align2, Color32, Frame, Layout, Margin, Rect, Sense, Shadow, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-const KNOB_RING: Color32 = Color32::from_rgb(0x55, 0x56, 0x6C);
-const RAISED_PART: Color32 = Color32::from_rgb(0x3A, 0x3B, 0x4D);
-const BODY_EDGE: Color32 = Color32::from_rgb(0x3A, 0x3B, 0x4D);
+fn knob_ring() -> Color32 {
+    theme::pick(0x52586A, 0xC4C9D1)
+}
+fn raised_part() -> Color32 {
+    theme::pick(0x373D4B, 0xFFFFFF)
+}
+fn body_edge() -> Color32 {
+    theme::pick(0x373D4B, 0xD1D5DB)
+}
 
 /// How to draw a surface.
 #[derive(Default)]
@@ -76,9 +82,15 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
             hit.hovered = Some(e.id.clone());
         }
         if opts.chosen.as_deref() == Some(e.id.as_str()) {
-            p.rect(r.shrink(1.0), 10.0, theme::ACCENT_FILL, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            p.rect(r.shrink(1.0), 10.0, theme::accent_fill(), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
         } else if opts.lit.as_deref() == Some(e.id.as_str()) {
-            p.rect(r.shrink(1.0), 10.0, theme::ACCENT_FILL, Stroke::new(1.5, theme::ACCENT_EDGE), StrokeKind::Inside);
+            p.rect(
+                r.shrink(1.0),
+                10.0,
+                theme::accent_fill(),
+                Stroke::new(1.5, theme::accent_edge()),
+                StrokeKind::Inside,
+            );
         }
         if let Some(d) = resp.dnd_release_payload::<Drag>() {
             hit.dropped = Some((e.id.clone(), (*d).clone()));
@@ -104,11 +116,11 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
         let target = (dragging || opts.picking) && resp.contains_pointer();
         let lit = info.is_some() || target;
         let ring = if lit {
-            theme::ACCENT
+            theme::accent()
         } else if resp.hovered() {
-            theme::VALUE
+            theme::value()
         } else {
-            KNOB_RING
+            knob_ring()
         };
         let value = info.as_ref().and_then(|x| x.1);
         let body = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 13.0)).shrink(2.0);
@@ -116,19 +128,19 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
             ElementKind::Knob => {
                 let c = body.center();
                 let rad = (body.width().min(body.height()) * 0.48).min(20.0);
-                p.circle(c, rad, theme::PANEL, Stroke::new(2.0, ring));
+                p.circle(c, rad, theme::panel(), Stroke::new(2.0, ring));
                 let a = std::f32::consts::PI * (0.75 + 1.5 * value.unwrap_or(0.5));
                 let dir = vec2(a.cos(), a.sin());
-                let pointer = if info.is_some() { theme::ACCENT } else { theme::TEXT2 };
+                let pointer = if info.is_some() { theme::accent() } else { theme::text2() };
                 p.line_segment([c + dir * (rad * 0.45), c + dir * (rad - 3.0)], Stroke::new(2.0, pointer));
             }
             ElementKind::Fader => {
                 let track = Rect::from_center_size(body.center(), vec2(4.0, body.height() - 6.0));
-                p.rect_filled(track, 2.0, theme::FIELD);
+                p.rect_filled(track, 2.0, theme::field());
                 let y = track.bottom() - value.unwrap_or(0.5) * track.height();
                 let cap =
                     Rect::from_center_size(pos2(track.center().x, y), vec2((body.width() * 0.62).min(24.0), 10.0));
-                p.rect_filled(cap, 3.0, if lit { theme::ACCENT } else { theme::FIELD_HOVER });
+                p.rect_filled(cap, 3.0, if lit { theme::accent() } else { theme::field_hover() });
             }
             ElementKind::Button => {
                 let b =
@@ -136,8 +148,8 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
                 p.rect(
                     b,
                     7.0,
-                    RAISED_PART,
-                    Stroke::new(1.0, if lit { theme::ACCENT } else { RAISED_PART }),
+                    raised_part(),
+                    Stroke::new(1.0, if lit { theme::accent() } else { raised_part() }),
                     StrokeKind::Inside,
                 );
             }
@@ -148,29 +160,29 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
                 p.rect(
                     b,
                     8.0,
-                    if on { theme::ACCENT } else { RAISED_PART },
-                    Stroke::new(1.0, if lit { theme::ACCENT } else { RAISED_PART }),
+                    if on { theme::accent() } else { raised_part() },
+                    Stroke::new(1.0, if lit { theme::accent() } else { raised_part() }),
                     StrokeKind::Inside,
                 );
             }
         }
         let (text, color, weight) = match &info {
-            Some((name, _)) => (name.as_str(), theme::ACCENT_TEXT, 650.0),
-            None => (e.id.as_str(), theme::TEXT3, 500.0),
+            Some((name, _)) => (name.as_str(), theme::accent_text(), 650.0),
+            None => (e.id.as_str(), theme::text3(), 500.0),
         };
         let at = pos2(r.center().x, r.bottom() - 6.0);
         theme::text_max(&p, at, Align2::CENTER_CENTER, text, 10.5, weight, color, r.width() - 2.0);
         if opts.selected == Some(i) {
             let sel = r.shrink(1.0);
-            p.rect_stroke(sel, 6.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            p.rect_stroke(sel, 6.0, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
             for c in [sel.left_top(), sel.right_top(), sel.left_bottom(), sel.right_bottom()] {
-                p.rect_filled(Rect::from_center_size(c, Vec2::splat(7.0)), 1.0, theme::ACCENT);
+                p.rect_filled(Rect::from_center_size(c, Vec2::splat(7.0)), 1.0, theme::accent());
             }
             let tag = format!("{} {}", e.kind.label(), e.id);
             let g = theme::galley(&p, &tag, 11.5, 700.0, 200.0);
             let chip = Rect::from_min_size(pos2(sel.left(), sel.top() - 26.0), g.size() + vec2(16.0, 6.0));
-            p.rect_filled(chip, 6.0, theme::ACCENT);
-            p.galley(chip.min + vec2(8.0, 3.0), g, theme::ON_ACCENT);
+            p.rect_filled(chip, 6.0, theme::accent());
+            p.galley(chip.min + vec2(8.0, 3.0), g, theme::on_accent());
         }
         resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     }
@@ -182,11 +194,11 @@ pub(crate) fn draw(ui: &mut Ui, s: &Surface, label: impl Fn(&str) -> Option<(Str
         p.rect(
             b,
             6.0,
-            if hot { theme::PROBLEM_FILL } else { theme::CARD },
-            Stroke::new(1.0, theme::LINE),
+            if hot { theme::problem_fill() } else { theme::card() },
+            Stroke::new(1.0, theme::line()),
             StrokeKind::Inside,
         );
-        icons::paint(&p, b.shrink(4.0), Icon::Trash, if hot { theme::PROBLEM_LIGHT } else { theme::TEXT2 });
+        icons::paint(&p, b.shrink(4.0), Icon::Trash, if hot { theme::problem_light() } else { theme::text2() });
         let label = format!("Unmap {id}");
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
         if resp.on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -280,8 +292,8 @@ fn list(ui: &mut Ui, app: &mut App, v: &mut View, current: &str) {
                 p.rect(
                     rect,
                     8.0,
-                    if on { theme::CARD } else { theme::GHOST_HOVER },
-                    Stroke::new(if on { 1.5 } else { 0.0 }, theme::ACCENT),
+                    if on { theme::card() } else { theme::ghost_hover() },
+                    Stroke::new(if on { 1.5 } else { 0.0 }, theme::accent()),
                     StrokeKind::Inside,
                 );
             }
@@ -293,11 +305,11 @@ fn list(ui: &mut Ui, app: &mut App, v: &mut View, current: &str) {
                 n,
                 13.5,
                 if on { 650.0 } else { 400.0 },
-                theme::TEMPO.text,
+                theme::tempo().text,
                 rect.width() - 44.0,
             );
             let lock = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(14.0));
-            icons::paint(p, lock, Icon::Lock, theme::FAINT);
+            icons::paint(p, lock, Icon::Lock, theme::faint());
             if resp.on_hover_text("Built in: read-only").clicked() {
                 app.ui.surface = Some(n.clone());
                 v.element = None;
@@ -309,7 +321,7 @@ fn list(ui: &mut Ui, app: &mut App, v: &mut View, current: &str) {
 fn group(ui: &mut Ui, text: &str) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.label(theme::t(text, 12.5, 600.0).color(theme::TEXT3));
+        ui.label(theme::t(text, 12.5, 600.0).color(theme::text3()));
     });
 }
 
@@ -323,9 +335,9 @@ fn card(ui: &mut Ui, on: bool, name: &str, sub: &str) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::click());
     let p = ui.painter();
     if on {
-        p.rect(rect, 10.0, theme::CARD, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+        p.rect(rect, 10.0, theme::card(), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
     } else if resp.hovered() {
-        p.rect_filled(rect, 10.0, theme::GHOST_HOVER);
+        p.rect_filled(rect, 10.0, theme::ghost_hover());
     }
     let x = rect.left() + 10.0;
     theme::text_max(
@@ -335,7 +347,7 @@ fn card(ui: &mut Ui, on: bool, name: &str, sub: &str) -> egui::Response {
         name,
         14.0,
         650.0,
-        theme::TEXT,
+        theme::text1(),
         rect.width() - 20.0,
     );
     theme::text_max(
@@ -345,7 +357,7 @@ fn card(ui: &mut Ui, on: bool, name: &str, sub: &str) -> egui::Response {
         sub,
         12.0,
         400.0,
-        theme::TEXT2,
+        theme::text2(),
         rect.width() - 20.0,
     );
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -438,13 +450,13 @@ fn canvas(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, locked: bool) {
         Rect::from_min_max(pos2(avail.left() + 12.0, avail.top()), pos2(avail.right() - 12.0, avail.bottom() - 12.0));
     ui.allocate_rect(mat, Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(mat, 12.0, theme::FIELD);
+    p.rect_filled(mat, 12.0, theme::field());
     let dots = p.with_clip_rect(mat.shrink(4.0));
     let mut y = mat.top() + 8.0;
     while y < mat.bottom() {
         let mut x = mat.left() + 8.0;
         while x < mat.right() {
-            dots.circle_filled(pos2(x, y), 1.2, Color32::from_rgb(0x2A, 0x2B, 0x3A));
+            dots.circle_filled(pos2(x, y), 1.2, theme::pick(0x272C39, 0xDDE1E6));
             x += 16.0;
         }
         y += 16.0;
@@ -454,9 +466,14 @@ fn canvas(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, locked: bool) {
     let cell = ((mat.width() - 80.0) / cols).min((mat.height() - 110.0) / rows).clamp(30.0, 60.0);
     let size = vec2(cols * cell + 40.0, rows * cell + 40.0);
     let body = Rect::from_center_size(mat.center() - vec2(0.0, 10.0), size);
-    let shadow = Shadow { offset: [0, 20], blur: 50, spread: 0, color: Color32::from_black_alpha(115) };
+    let shadow = Shadow {
+        offset: [0, 20],
+        blur: 50,
+        spread: 0,
+        color: Color32::from_black_alpha(if theme::light() { 30 } else { 115 }),
+    };
     p.add(shadow.as_shape(body, 20.0));
-    p.rect(body, 20.0, theme::CARD, Stroke::new(1.0, BODY_EDGE), StrokeKind::Inside);
+    p.rect(body, 20.0, theme::card(), Stroke::new(1.0, body_edge()), StrokeKind::Inside);
     let hit = widgets::region(ui, body.shrink(20.0), |ui| {
         draw(
             ui,
@@ -480,7 +497,15 @@ fn canvas(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, locked: bool) {
     } else {
         "Drag elements to move them; they snap to the grid. Add more from the right."
     };
-    theme::text(&p, pos2(mat.left() + 16.0, mat.bottom() - 14.0), Align2::LEFT_BOTTOM, hint, 12.5, 400.0, theme::TEXT3);
+    theme::text(
+        &p,
+        pos2(mat.left() + 16.0, mat.bottom() - 14.0),
+        Align2::LEFT_BOTTOM,
+        hint,
+        12.5,
+        400.0,
+        theme::text3(),
+    );
 }
 
 /// A tile that adds an element.
@@ -488,24 +513,24 @@ fn add_tile(ui: &mut Ui, kind: ElementKind, w: f32) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 80.0), Sense::click());
     let p = ui.painter();
     let enabled = ui.is_enabled();
-    let fill = if resp.hovered() { theme::HOVER } else { theme::CARD };
-    p.rect(rect, 10.0, fill, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+    let fill = if resp.hovered() { theme::hover() } else { theme::card() };
+    p.rect(rect, 10.0, fill, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
     let c = pos2(rect.center().x, rect.top() + 30.0);
     match kind {
         ElementKind::Knob => {
-            p.circle(c, 12.0, theme::PANEL, Stroke::new(2.0, theme::VALUE));
-            p.line_segment([c - vec2(0.0, 4.0), c - vec2(0.0, 10.0)], Stroke::new(2.0, theme::TEMPO.text));
+            p.circle(c, 12.0, theme::panel(), Stroke::new(2.0, theme::value()));
+            p.line_segment([c - vec2(0.0, 4.0), c - vec2(0.0, 10.0)], Stroke::new(2.0, theme::tempo().text));
         }
         ElementKind::Fader => {
-            p.rect_filled(Rect::from_center_size(c, vec2(4.0, 26.0)), 2.0, theme::FIELD);
-            p.rect_filled(Rect::from_center_size(c, vec2(18.0, 7.0)), 2.0, theme::VALUE);
+            p.rect_filled(Rect::from_center_size(c, vec2(4.0, 26.0)), 2.0, theme::field());
+            p.rect_filled(Rect::from_center_size(c, vec2(18.0, 7.0)), 2.0, theme::value());
         }
         ElementKind::Button => {
             _ = p.rect(
                 Rect::from_center_size(c, vec2(20.0, 12.0)),
                 4.0,
-                RAISED_PART,
-                Stroke::new(1.5, theme::VALUE),
+                raised_part(),
+                Stroke::new(1.5, theme::value()),
                 StrokeKind::Inside,
             )
         }
@@ -513,13 +538,13 @@ fn add_tile(ui: &mut Ui, kind: ElementKind, w: f32) -> egui::Response {
             _ = p.rect(
                 Rect::from_center_size(c, Vec2::splat(22.0)),
                 5.0,
-                RAISED_PART,
-                Stroke::new(1.5, theme::VALUE),
+                raised_part(),
+                Stroke::new(1.5, theme::value()),
                 StrokeKind::Inside,
             )
         }
     }
-    let color = if enabled { theme::TEXT } else { theme::TEXT3 };
+    let color = if enabled { theme::text1() } else { theme::text3() };
     theme::text(
         p,
         pos2(rect.center().x, rect.bottom() - 16.0),
@@ -563,7 +588,7 @@ fn tools(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, locked: bool) {
             app.commit("Add element");
         }
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(line, 0.0, theme::EDGE);
+        ui.painter().rect_filled(line, 0.0, theme::edge());
         let Some(i) = v.element else {
             widgets::hint(
                 ui,

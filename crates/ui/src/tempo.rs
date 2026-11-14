@@ -102,15 +102,15 @@ pub(crate) fn curve(ui: &mut Ui, app: &App, v: &mut View, song: &str, i: usize, 
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click_and_drag());
     let p = ui.painter();
     let plot = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 4.0), pos2(rect.right(), rect.bottom() - 22.0));
-    p.rect_filled(plot, 9.0, theme::FIELD);
+    p.rect_filled(plot, 9.0, theme::field());
     let x = |beat: f64| plot.left() + ((beat - from) / (to - from)) as f32 * plot.width();
     let y = |bpm: f64| plot.bottom() - ((bpm - lo) / (hi - lo)) as f32 * plot.height();
     let inv_x = |px: f32| from + f64::from((px - plot.left()) / plot.width()) * (to - from);
     let inv_y = |py: f32| lo + f64::from((plot.bottom() - py) / plot.height()) * (hi - lo);
-    p.rect_filled(Rect::from_min_max(pos2(x(at), plot.top()), pos2(x(at + len), plot.bottom())), 0.0, theme::CARD);
+    p.rect_filled(Rect::from_min_max(pos2(x(at), plot.top()), pos2(x(at + len), plot.bottom())), 0.0, theme::card());
     grid_and_labels(p, plot, rect, from, to, lo, hi, &map);
     // What's around it, greyed.
-    let dashed = Stroke::new(1.5, theme::TEXT3.gamma_multiply(0.7));
+    let dashed = Stroke::new(1.5, theme::text3().gamma_multiply(0.7));
     p.extend(Shape::dashed_line(&[pos2(plot.left(), y(before)), pos2(x(at), y(before))], dashed, 4.0, 4.0));
     p.extend(Shape::dashed_line(&[pos2(x(at + len), y(after)), pos2(plot.right(), y(after))], dashed, 4.0, 4.0));
     let line: Vec<Pos2> = (0..=64)
@@ -119,7 +119,7 @@ pub(crate) fn curve(ui: &mut Ui, app: &App, v: &mut View, song: &str, i: usize, 
             pos2(x(at + beat), y(t.bpm_at(beat)))
         })
         .collect();
-    p.add(Shape::line(line, Stroke::new(2.0, theme::TEMPO.text)));
+    p.add(Shape::line(line, Stroke::new(2.0, theme::tempo().text)));
 
     // Points: pick, drag, add, remove.
     let hit = |pos: Pos2, t: &TempoBlock| {
@@ -177,10 +177,10 @@ pub(crate) fn curve(ui: &mut Ui, app: &App, v: &mut View, song: &str, i: usize, 
     for (k, pt) in t.points.iter().enumerate() {
         let c = pos2(x(at + pt.at), y(pt.bpm));
         if k == selected {
-            painter.circle_stroke(c, 9.0, Stroke::new(2.0, theme::ACCENT));
+            painter.circle_stroke(c, 9.0, Stroke::new(2.0, theme::accent()));
             chip(painter, c, &format!("{:.0} bpm", pt.bpm));
         }
-        painter.circle_filled(c, 5.5, theme::TEMPO.text);
+        painter.circle_filled(c, 5.5, theme::tempo().text);
     }
     if resp.is_pointer_button_down_on() {
         v.tl.pane = timeline::Pane::Editor;
@@ -193,8 +193,8 @@ pub(crate) fn curve(ui: &mut Ui, app: &App, v: &mut View, song: &str, i: usize, 
 fn chip(p: &Painter, c: Pos2, text: &str) {
     let g = theme::galley(p, text, 11.5, 650.0, 200.0);
     let r = Rect::from_min_size(pos2(c.x + 12.0, c.y + 5.0), g.size() + vec2(14.0, 6.0));
-    p.rect_filled(r, 5.0, theme::ACCENT_FILL);
-    p.galley(r.min + vec2(7.0, 3.0), g, theme::ACCENT_TEXT);
+    p.rect_filled(r, 5.0, theme::accent_fill());
+    p.galley(r.min + vec2(7.0, 3.0), g, theme::accent_text());
 }
 
 /// The bars along the graph and the tempos up its side.
@@ -217,18 +217,26 @@ fn grid_and_labels(
         if (b - 1.0).abs() < 1e-6 {
             p.line_segment(
                 [pos2(x(beat), plot.top()), pos2(x(beat), plot.bottom())],
-                Stroke::new(1.0, theme::GRID_BAR),
+                Stroke::new(1.0, theme::grid_bar()),
             );
             let at = pos2(x(beat) + 2.0, rect.bottom() - 4.0);
-            theme::text(p, at, Align2::LEFT_BOTTOM, &bar.to_string(), 11.0, 500.0, theme::TEXT3);
+            theme::text(p, at, Align2::LEFT_BOTTOM, &bar.to_string(), 11.0, 500.0, theme::text3());
         }
         beat += 1.0;
     }
     for k in [0.18, 0.5, 0.82] {
         let bpm = (lo + (hi - lo) * k).round();
         let line = [pos2(plot.left(), y(bpm)), pos2(plot.right(), y(bpm))];
-        p.line_segment(line, Stroke::new(1.0, theme::EDGE));
-        theme::text(p, pos2(rect.left(), y(bpm)), Align2::LEFT_CENTER, &format!("{bpm:.0}"), 11.0, 500.0, theme::TEXT3);
+        p.line_segment(line, Stroke::new(1.0, theme::edge()));
+        theme::text(
+            p,
+            pos2(rect.left(), y(bpm)),
+            Align2::LEFT_CENTER,
+            &format!("{bpm:.0}"),
+            11.0,
+            500.0,
+            theme::text3(),
+        );
     }
 }
 
@@ -240,7 +248,7 @@ fn point_fields(ui: &mut Ui, v: &mut View, map: &backline_model::TempoMap, at: f
         ui.spacing_mut().item_spacing = vec2(18.0, 6.0);
         ui.add_sized(
             [56.0, 36.0],
-            egui::Label::new(theme::t(format!("Point {}", k + 1), 14.0, 650.0).color(theme::ACCENT_TEXT)),
+            egui::Label::new(theme::t(format!("Point {}", k + 1), 14.0, 650.0).color(theme::accent_text())),
         );
         field(ui, "At bar", |ui| {
             let (bar, beat) = map.bar_beat(at + pt.at);

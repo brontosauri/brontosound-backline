@@ -332,14 +332,14 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, b: &mut Block, he
     ui.painter().rect_filled(
         Rect::from_min_size(pos2(side.right(), area.top()), vec2(1.0, area.height())),
         0.0,
-        theme::EDGE,
+        theme::edge(),
     );
     widgets::region(ui, side.shrink2(vec2(16.0, 14.0)), |ui| {
         ui.spacing_mut().item_spacing.y = 12.0;
         egui::ScrollArea::vertical().id_salt("midi_side").auto_shrink([false, false]).show(ui, |ui| {
             blocks::plays_through(ui, app, v, true, &mut m.patch, &mut m.output, SIDE - 32.0);
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(line, 0.0, theme::EDGE);
+            ui.painter().rect_filled(line, 0.0, theme::edge());
             settings(ui, app, m, &map, at);
         });
     });
@@ -374,7 +374,7 @@ fn tools(ui: &mut Ui, app: &mut App, v: &mut View, file: &str, list: &[Note], dr
     if widgets::button(ui, look, Some(Icon::Draw), "Draw", 30.0).clicked() {
         v.midi.draw = !v.midi.draw;
     }
-    let color = if v.midi.audition { theme::ACCENT } else { theme::TEXT3 };
+    let color = if v.midi.audition { theme::accent() } else { theme::text3() };
     if widgets::icon_button_sized(ui, Icon::Headphones, "Preview", 30.0, color).clicked() {
         v.midi.audition = !v.midi.audition;
     }
@@ -389,7 +389,7 @@ fn tools(ui: &mut Ui, app: &mut App, v: &mut View, file: &str, list: &[Note], dr
         quantize(app, v, file, list);
     }
     ui.add_space(-7.0);
-    if widgets::icon_button_sized(ui, Icon::Down, "Quantize settings", 30.0, theme::TEXT2).clicked() {
+    if widgets::icon_button_sized(ui, Icon::Down, "Quantize settings", 30.0, theme::text2()).clicked() {
         v.midi.pop = if v.midi.pop == Some(Pop::Quantize) { None } else { Some(Pop::Quantize) };
     }
     if widgets::button(ui, Look::Secondary, None, "Humanize", 30.0).clicked() {
@@ -545,7 +545,7 @@ fn panel(
         });
     });
     let line = |ui: &Ui, y: f32| {
-        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 1.0)), 0.0, theme::EDGE)
+        ui.painter().rect_filled(Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), 1.0)), 0.0, theme::edge())
     };
     line(ui, bar);
     let side = if drums { NAMES } else { KEYS };
@@ -606,7 +606,7 @@ fn panel(
             let c = velocity_color(n.velocity);
             p.rect_filled(r, if drums { 3.0 } else { 2.0 }, c);
             if on {
-                p.rect_stroke(r, 3.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
+                p.rect_stroke(r, 3.0, Stroke::new(2.0, theme::accent()), StrokeKind::Outside);
             } else if !drums {
                 p.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_black_alpha(90)), StrokeKind::Inside);
             }
@@ -614,7 +614,7 @@ fn panel(
     }
     if let (Some(Drag::Rect { origin, .. }), Some(at)) = (&v.midi.drag, ui.input(|i| i.pointer.interact_pos())) {
         let r = Rect::from_two_pos(*origin, at);
-        p.rect(r, 0.0, theme::ACCENT.gamma_multiply(0.1), Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
+        p.rect(r, 0.0, theme::accent().gamma_multiply(0.1), Stroke::new(1.0, theme::accent()), StrokeKind::Inside);
     }
     paint_side(ui.painter(), names, &g, drums);
     paint_velocity(&ui.painter().with_clip_rect(vel.intersect(ui.clip_rect())), vel, side, &g, &shown, &v.midi.sel);
@@ -625,7 +625,11 @@ fn panel(
         let pos = if m.looped { inside % view.max(0.25) } else { inside };
         let q = ui.painter().with_clip_rect(ruler.union(body).intersect(ui.clip_rect()));
         let x = g.at(pos);
-        q.rect_filled(Rect::from_min_max(pos2(x - 1.0, ruler.top()), pos2(x + 1.0, body.bottom())), 1.0, theme::ACCENT);
+        q.rect_filled(
+            Rect::from_min_max(pos2(x - 1.0, ruler.top()), pos2(x + 1.0, body.bottom())),
+            1.0,
+            theme::accent(),
+        );
     }
     pop(ui, app, v, &file, &list, pos2(rect.left() + 300.0, bar + 8.0));
 }
@@ -633,7 +637,7 @@ fn panel(
 /// A note's color: paler when softer. Most playing lies between 60 and 110, so that's where it moves.
 fn velocity_color(velocity: u8) -> Color32 {
     let t = ((f32::from(velocity) - 60.0) / 50.0).clamp(0.0, 1.0);
-    theme::MIDI.fill.lerp_to_gamma(theme::MIDI.color, 0.45 + 0.55 * t)
+    theme::midi().fill.lerp_to_gamma(theme::midi().color, 0.45 + 0.55 * t)
 }
 
 /// Wheel: rows; Shift or sideways: along the clip; Ctrl+wheel zooms.
@@ -1008,7 +1012,7 @@ fn paint_ruler(p: &Painter, r: Rect, g: &Grid, map: &TempoMap, at: f64, view: f6
             format!("{}.{}", whole as i64 + 1, inside as i64 + 1)
         };
         if g.px >= 28.0 || inside.abs() < 1e-6 {
-            theme::text(p, pos2(x + 3.0, r.top() + 5.0), Align2::LEFT_TOP, &label, 11.0, 500.0, theme::TEXT3);
+            theme::text(p, pos2(x + 3.0, r.top() + 5.0), Align2::LEFT_TOP, &label, 11.0, 500.0, theme::text3());
         }
     }
 }
@@ -1024,14 +1028,22 @@ fn paint_rows(p: &Painter, g: &Grid, view: f64, looped: Option<f64>) {
             let y = r.top() + k as f32 * g.row - g.y;
             if matches!(pitch.rem_euclid(12), 1 | 3 | 6 | 8 | 10) {
                 let row = Rect::from_min_size(pos2(r.left(), y), vec2(r.width(), g.row));
-                p.rect_filled(row, 0.0, Color32::from_rgba_unmultiplied(5, 5, 12, 56));
+                p.rect_filled(
+                    row,
+                    0.0,
+                    if theme::light() {
+                        Color32::from_black_alpha(10)
+                    } else {
+                        Color32::from_rgba_unmultiplied(5, 5, 12, 56)
+                    },
+                );
             }
-            p.line_segment([pos2(r.left(), y + g.row), pos2(r.right(), y + g.row)], Stroke::new(1.0, theme::EDGE));
+            p.line_segment([pos2(r.left(), y + g.row), pos2(r.right(), y + g.row)], Stroke::new(1.0, theme::edge()));
         }
     } else {
         for k in 0..=g.rows.len() {
             let y = r.top() + k as f32 * g.row - g.y;
-            p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, theme::EDGE));
+            p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1.0, theme::edge()));
         }
     }
     let step = if g.px >= 60.0 {
@@ -1045,11 +1057,11 @@ fn paint_rows(p: &Painter, g: &Grid, view: f64, looped: Option<f64>) {
     while beat <= view + 1e-9 {
         let x = g.at(beat);
         let color = if (beat % 4.0).abs() < 1e-9 {
-            theme::RULER_MAJOR
+            theme::ruler_major()
         } else if (beat % 1.0).abs() < 1e-9 {
-            theme::GRID_BAR
+            theme::grid_bar()
         } else {
-            theme::GRID_BEAT
+            theme::grid_beat()
         };
         p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.0, color));
         beat += step;
@@ -1071,16 +1083,16 @@ fn paint_side(p: &Painter, r: Rect, g: &Grid, drums: bool) {
                 &name,
                 12.5,
                 600.0,
-                theme::TEXT2,
+                theme::text2(),
                 r.width() - 14.0,
             );
             let line = [pos2(r.left(), y + g.row), pos2(r.right(), y + g.row)];
-            q.line_segment(line, Stroke::new(1.0, theme::EDGE));
+            q.line_segment(line, Stroke::new(1.0, theme::edge()));
         }
-        q.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, theme::EDGE));
+        q.line_segment([r.right_top(), r.right_bottom()], Stroke::new(1.0, theme::edge()));
         return;
     }
-    q.rect_filled(r, 0.0, theme::KEY_WHITE);
+    q.rect_filled(r, 0.0, theme::key_white());
     let first = (g.y / g.row).floor() as i32;
     let last = ((g.y + r.height()) / g.row).ceil() as i32;
     for k in first..=last {
@@ -1089,14 +1101,14 @@ fn paint_side(p: &Painter, r: Rect, g: &Grid, drums: bool) {
         match pitch.rem_euclid(12) {
             1 | 3 | 6 | 8 | 10 => {
                 let key = Rect::from_min_size(pos2(r.left(), y), vec2(28.0, g.row));
-                q.rect_filled(key, egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, theme::KEY_BLACK);
+                q.rect_filled(key, egui::CornerRadius { nw: 0, sw: 0, ne: 2, se: 2 }, theme::key_black());
             }
             0 => {
                 let at = pos2(r.right() - 3.0, y + g.row / 2.0);
                 let name = widgets::note_name(pitch.clamp(0, 127) as u8);
-                theme::text(&q, at, Align2::RIGHT_CENTER, &name, 9.0, 600.0, theme::KEY_LABEL);
+                theme::text(&q, at, Align2::RIGHT_CENTER, &name, 9.0, 600.0, theme::key_label());
                 let line = [pos2(r.left(), y + g.row), pos2(r.right(), y + g.row)];
-                q.line_segment(line, Stroke::new(1.0, theme::KEY_EDGE));
+                q.line_segment(line, Stroke::new(1.0, theme::key_edge()));
             }
             _ => {}
         }
@@ -1105,17 +1117,17 @@ fn paint_side(p: &Painter, r: Rect, g: &Grid, drums: bool) {
 
 /// One stem per note; softer notes are paler.
 fn paint_velocity(p: &Painter, r: Rect, side: f32, g: &Grid, list: &[Note], sel: &[usize]) {
-    p.rect_filled(r, 0.0, theme::FIELD);
-    p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 1.0)), 0.0, theme::EDGE);
+    p.rect_filled(r, 0.0, theme::field());
+    p.rect_filled(Rect::from_min_size(r.min, vec2(r.width(), 1.0)), 0.0, theme::edge());
     let text = if side > 60.0 { "Velocity" } else { "Vel" };
-    theme::text(p, pos2(r.left() + 8.0, r.top() + 8.0), Align2::LEFT_TOP, text, 12.5, 400.0, theme::TEXT3);
+    theme::text(p, pos2(r.left() + 8.0, r.top() + 8.0), Align2::LEFT_TOP, text, 12.5, 400.0, theme::text3());
     for (i, n) in list.iter().enumerate() {
         let x = g.note_rect(n).map_or(g.at(n.start), |b| if g.rows.is_empty() { b.left() + 2.0 } else { b.center().x });
         if x < r.left() + side {
             continue;
         }
         let h = f32::from(n.velocity) / 127.0 * 44.0;
-        let c = if sel.contains(&i) { theme::ACCENT } else { theme::MIDI.color };
+        let c = if sel.contains(&i) { theme::accent() } else { theme::midi().color };
         let y = r.bottom() - 6.0 - h;
         p.line_segment([pos2(x, r.bottom() - 6.0), pos2(x, y)], Stroke::new(2.0, c));
         p.circle_filled(pos2(x, y), 3.0, c);

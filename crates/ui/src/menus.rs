@@ -114,8 +114,8 @@ const SUB_WAIT: f64 = 0.2;
 fn frame() -> Frame {
     let shadow = Shadow { offset: [0, 14], blur: 32, spread: 0, color: Color32::from_black_alpha(140) };
     Frame::new()
-        .fill(theme::MENU)
-        .stroke(Stroke::new(1.0, theme::MENU_LINE))
+        .fill(theme::menu())
+        .stroke(Stroke::new(1.0, theme::menu_line()))
         .corner_radius(10)
         .shadow(shadow)
         .inner_margin(Margin::same(6))
@@ -125,26 +125,26 @@ fn frame() -> Frame {
 fn paint_row(ui: &Ui, rect: Rect, it: &Item, hot: bool, big: bool) {
     let p = ui.painter();
     if hot && it.enabled {
-        p.rect_filled(rect, 7.0, theme::MENU_SELECTED);
+        p.rect_filled(rect, 7.0, theme::menu_selected());
     }
     let fade = if it.enabled { 1.0 } else { 0.45 };
-    let color = if it.danger { theme::PROBLEM_TEXT } else { theme::TEXT }.gamma_multiply(fade);
+    let color = if it.danger { theme::problem_text() } else { theme::text1() }.gamma_multiply(fade);
     let size = if big { 18.0 } else { 16.0 };
     let top = if it.why.is_some() { rect.top() + 8.0 + size / 2.0 } else { rect.center().y };
     if let Some(icon) = it.icon {
         let r = Rect::from_center_size(pos2(rect.left() + 10.0 + size / 2.0, top), Vec2::splat(size));
-        icons::paint(p, r, icon, if it.danger { theme::PROBLEM_TEXT } else { theme::TEXT2 }.gamma_multiply(fade));
+        icons::paint(p, r, icon, if it.danger { theme::problem_text() } else { theme::text2() }.gamma_multiply(fade));
     }
     let x = rect.left() + 20.0 + size;
     let mut right = rect.right() - 10.0;
     if !it.sub.is_empty() {
         let r = Rect::from_center_size(pos2(right - 7.0, rect.center().y), Vec2::splat(14.0));
-        icons::paint(p, r, Icon::Right, theme::TEXT3.gamma_multiply(fade));
+        icons::paint(p, r, Icon::Right, theme::text3().gamma_multiply(fade));
         right -= 20.0;
     }
     if it.check {
         let r = Rect::from_center_size(pos2(right - 8.0, top), Vec2::splat(16.0));
-        icons::paint(p, r, Icon::Check, theme::ACCENT);
+        icons::paint(p, r, Icon::Check, theme::accent());
         right -= 22.0;
     }
     if let Some(k) = it.key.as_ref().filter(|_| !big) {
@@ -155,7 +155,7 @@ fn paint_row(ui: &Ui, rect: Rect, it: &Item, hot: bool, big: bool) {
     if let Some(why) = &it.why {
         let at = pos2(x, top + 10.0);
         let g = theme::galley_left(p, why, 12.0, 500.0, rect.right() - x - 10.0);
-        p.galley(at, g, theme::DETAIL);
+        p.galley(at, g, theme::detail());
     }
 }
 
@@ -200,13 +200,22 @@ fn rows(
                 ui.painter().rect_filled(
                     Rect::from_min_size(pos2(r.left() + 2.0, r.center().y), vec2(r.width() - 4.0, 1.0)),
                     0.0,
-                    theme::MENU_LINE,
+                    theme::menu_line(),
                 );
             }
             Row::Title(t) => {
                 let (r, _) = ui.allocate_exact_size(vec2(width - 12.0, 24.0), Sense::hover());
                 let at = pos2(r.left() + 10.0, r.center().y);
-                theme::text_max(ui.painter(), at, Align2::LEFT_CENTER, t, 12.0, 600.0, theme::TEXT3, r.width() - 20.0);
+                theme::text_max(
+                    ui.painter(),
+                    at,
+                    Align2::LEFT_CENTER,
+                    t,
+                    12.0,
+                    600.0,
+                    theme::text3(),
+                    r.width() - 20.0,
+                );
             }
             Row::Item(it) => {
                 let size = vec2(width - 12.0, height(ui, it, width - 12.0, big));

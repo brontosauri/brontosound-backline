@@ -14,12 +14,12 @@ use std::ops::RangeInclusive;
 
 /// A panel on the ground.
 pub fn panel() -> Frame {
-    Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::EDGE)).corner_radius(14).inner_margin(16)
+    Frame::new().fill(theme::panel()).stroke(Stroke::new(1.0, theme::edge())).corner_radius(14).inner_margin(16)
 }
 
 /// A card inside a panel.
 pub fn card() -> Frame {
-    Frame::new().fill(theme::CARD).corner_radius(12).inner_margin(12)
+    Frame::new().fill(theme::card()).corner_radius(12).inner_margin(12)
 }
 
 /// Runs `add` in a child ui laid out top-down inside `rect`. The parent's layout does not move:
@@ -66,12 +66,12 @@ pub fn button(ui: &mut Ui, look: Look, icon: Option<Icon>, text: &str, height: f
     if ui.is_rect_visible(rect) {
         let hot = resp.hovered() || resp.has_focus();
         let (fill, fg) = match look {
-            Look::Primary => (if hot { theme::ACCENT_HOVER } else { theme::ACCENT }, theme::ON_ACCENT),
-            Look::Secondary => (if hot { theme::RAISED_HOVER } else { theme::RAISED }, theme::TEXT),
-            Look::Raised => (if hot { theme::FIELD_HOVER } else { theme::RAISED_HOVER }, theme::TEXT),
+            Look::Primary => (if hot { theme::accent_hover() } else { theme::accent() }, theme::on_accent()),
+            Look::Secondary => (if hot { theme::raised_hover() } else { theme::raised() }, theme::text1()),
+            Look::Raised => (if hot { theme::field_hover() } else { theme::raised_hover() }, theme::text1()),
             Look::Ghost => (
-                if hot { theme::GHOST_HOVER } else { Color32::TRANSPARENT },
-                if hot { theme::TEXT } else { theme::TEXT2 },
+                if hot { theme::ghost_hover() } else { Color32::TRANSPARENT },
+                if hot { theme::text1() } else { theme::text2() },
             ),
         };
         let p = ui.painter();
@@ -101,7 +101,7 @@ pub fn ghost(ui: &mut Ui, icon: Option<Icon>, text: &str) -> Response {
 
 /// A square ghost button with an icon; `tip` names it.
 pub fn icon_button(ui: &mut Ui, icon: Icon, tip: &str) -> Response {
-    icon_button_sized(ui, icon, tip, 30.0, theme::TEXT2)
+    icon_button_sized(ui, icon, tip, 30.0, theme::text2())
 }
 
 pub fn icon_button_sized(ui: &mut Ui, icon: Icon, tip: &str, size: f32, color: Color32) -> Response {
@@ -110,13 +110,13 @@ pub fn icon_button_sized(ui: &mut Ui, icon: Icon, tip: &str, size: f32, color: C
     if ui.is_rect_visible(rect) {
         let hot = resp.hovered() || resp.has_focus();
         let p = ui.painter();
-        p.rect_filled(rect, 7.0, if hot { theme::GHOST_HOVER } else { Color32::TRANSPARENT });
+        p.rect_filled(rect, 7.0, if hot { theme::ghost_hover() } else { Color32::TRANSPARENT });
         let s = (size * 0.55).round();
         icons::paint(
             p,
             Rect::from_center_size(rect.center(), Vec2::splat(s)),
             icon,
-            if hot { theme::TEXT } else { color },
+            if hot { theme::text1() } else { color },
         );
     }
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), tip));
@@ -148,14 +148,14 @@ pub fn select_h<R>(
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     if ui.is_rect_visible(rect) {
         let border = if open {
-            theme::ACCENT
+            theme::accent()
         } else if resp.hovered() {
-            theme::FIELD_HOVER
+            theme::field_hover()
         } else {
-            theme::LINE
+            theme::line()
         };
         let p = ui.painter();
-        p.rect(rect, 8.0, theme::FIELD, Stroke::new(1.0, border), StrokeKind::Inside);
+        p.rect(rect, 8.0, theme::field(), Stroke::new(1.0, border), StrokeKind::Inside);
         let size = if height < 32.0 { 13.0 } else { 14.0 };
         theme::text_max(
             p,
@@ -164,11 +164,11 @@ pub fn select_h<R>(
             text,
             size,
             400.0,
-            theme::TEXT,
+            theme::text1(),
             rect.width() - 38.0,
         );
         let chevron = Rect::from_center_size(pos2(rect.right() - 15.0, rect.center().y), Vec2::splat(15.0));
-        icons::paint(p, chevron, if open { Icon::Up } else { Icon::Down }, theme::TEXT3);
+        icons::paint(p, chevron, if open { Icon::Up } else { Icon::Down }, theme::text3());
     }
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), text));
     egui::Popup::menu(&resp).width(width.max(180.0)).show(items).map(|r| r.inner)
@@ -180,11 +180,11 @@ pub fn title_button(ui: &mut Ui, text: &str, size: f32, width: f32) -> Response 
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 42.0, (size * 1.8).round()), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(rect, 8.0, theme::GHOST_HOVER);
+        p.rect_filled(rect, 8.0, theme::ghost_hover());
     }
-    p.galley(pos2(rect.left() + 6.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
+    p.galley(pos2(rect.left() + 6.0, rect.center().y - g.size().y / 2.0), g, theme::text1());
     let chevron = Rect::from_center_size(pos2(rect.right() - 17.0, rect.center().y), Vec2::splat(18.0));
-    icons::paint(p, chevron, Icon::Down, theme::TEXT3);
+    icons::paint(p, chevron, Icon::Down, theme::text3());
     resp.widget_info(|| WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), text));
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
@@ -197,27 +197,27 @@ pub fn more<R>(ui: &mut Ui, tip: &str, items: impl FnOnce(&mut Ui) -> R) -> Opti
 
 /// A menu item; the selected one shows a check.
 pub fn item(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    item_full(ui, selected, None, text, None, theme::TEXT)
+    item_full(ui, selected, None, text, None, theme::text1())
 }
 
 /// A menu item with a second line.
 pub fn item_detail(ui: &mut Ui, selected: bool, text: &str, detail: &str) -> Response {
-    item_full(ui, selected, None, text, Some(detail), theme::TEXT)
+    item_full(ui, selected, None, text, Some(detail), theme::text1())
 }
 
 /// A menu action with an icon.
 pub fn action(ui: &mut Ui, icon: Icon, text: &str) -> Response {
-    item_full(ui, false, Some(icon), text, None, theme::TEXT)
+    item_full(ui, false, Some(icon), text, None, theme::text1())
 }
 
 /// A menu action that deletes something.
 pub fn danger(ui: &mut Ui, icon: Icon, text: &str) -> Response {
-    item_full(ui, false, Some(icon), text, None, theme::PROBLEM_TEXT)
+    item_full(ui, false, Some(icon), text, None, theme::problem_text())
 }
 
 /// A menu action with its keyboard shortcut on the right.
 pub fn action_key(ui: &mut Ui, icon: Icon, text: &str, key: &str, danger: bool) -> Response {
-    let color = if danger { theme::PROBLEM_TEXT } else { theme::TEXT };
+    let color = if danger { theme::problem_text() } else { theme::text1() };
     let r = item_full(ui, false, Some(icon), text, None, color);
     let at = pos2(r.rect.right() - 10.0, r.rect.center().y);
     kbd(ui.painter(), at, Align2::RIGHT_CENTER, key);
@@ -228,8 +228,8 @@ pub fn action_key(ui: &mut Ui, icon: Icon, text: &str, key: &str, danger: bool) 
 pub fn kbd(p: &Painter, at: Pos2, anchor: Align2, key: &str) -> Rect {
     let g = theme::galley(p, key, 11.0, 500.0, 120.0);
     let rect = anchor.anchor_size(at, vec2(g.size().x + 10.0, 18.0));
-    p.rect_stroke(rect, 5.0, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-    p.galley(rect.center() - g.size() / 2.0, g, theme::TEXT3);
+    p.rect_stroke(rect, 5.0, Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+    p.galley(rect.center() - g.size() / 2.0, g, theme::text3());
     rect
 }
 
@@ -251,9 +251,9 @@ fn item_full(
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
         let bg = if selected {
-            theme::MENU_SELECTED
+            theme::menu_selected()
         } else if resp.hovered() {
-            theme::MENU_HOVER
+            theme::menu_hover()
         } else {
             Color32::TRANSPARENT
         };
@@ -275,7 +275,7 @@ fn item_full(
                     d,
                     11.5,
                     400.0,
-                    theme::TEXT2,
+                    theme::text2(),
                     max,
                 );
             }
@@ -285,7 +285,7 @@ fn item_full(
         }
         if selected {
             let check = Rect::from_center_size(pos2(rect.right() - 16.0, rect.center().y), Vec2::splat(16.0));
-            icons::paint(p, check, Icon::Check, theme::ACCENT);
+            icons::paint(p, check, Icon::Check, theme::accent());
         }
     }
     resp.widget_info(|| WidgetInfo::selected(Role::MenuItem, ui.is_enabled(), selected, text));
@@ -391,16 +391,16 @@ fn dialog_button(ui: &mut Ui, text: &str, danger: bool, focused: bool) -> Respon
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 32.0), Sense::CLICK);
     let hot = resp.hovered();
     let (fill, color) = match (danger, hot) {
-        (true, false) => (theme::PROBLEM_FILL, theme::PROBLEM_LIGHT),
-        (true, true) => (theme::PROBLEM_EDGE, theme::PROBLEM_LIGHT),
-        (false, false) => (theme::RAISED, theme::TEXT),
-        (false, true) => (theme::RAISED_HOVER, theme::TEXT),
+        (true, false) => (theme::problem_fill(), theme::problem_light()),
+        (true, true) => (theme::problem_edge(), theme::problem_light()),
+        (false, false) => (theme::raised(), theme::text1()),
+        (false, true) => (theme::raised_hover(), theme::text1()),
     };
     let p = ui.painter();
     p.rect_filled(rect, 8.0, fill);
     p.galley(rect.center() - g.size() / 2.0, g, color);
     if focused {
-        p.rect_stroke(rect.expand(3.0), 10.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Inside);
+        p.rect_stroke(rect.expand(3.0), 10.0, Stroke::new(2.0, theme::accent()), StrokeKind::Inside);
     }
     resp.widget_info(|| WidgetInfo::selected(Role::Button, true, focused, text));
     resp.on_hover_cursor(CursorIcon::PointingHand)
@@ -411,8 +411,8 @@ pub fn text_field(ui: &mut Ui, text: &mut String, width: f32, hint: &str) -> Res
     let id = ui.next_auto_id();
     let focused = ui.memory(|m| m.has_focus(id));
     let frame = Frame::new()
-        .fill(theme::FIELD)
-        .stroke(Stroke::new(1.0, if focused { theme::ACCENT } else { theme::LINE }))
+        .fill(theme::field())
+        .stroke(Stroke::new(1.0, if focused { theme::accent() } else { theme::line() }))
         .corner_radius(8)
         .inner_margin(Margin::symmetric(10, 8));
     ui.add(
@@ -430,7 +430,7 @@ pub fn inline_field(ui: &mut Ui, text: &mut String, width: f32) -> Response {
     let id = ui.next_auto_id();
     let focused = ui.memory(|m| m.has_focus(id));
     let frame = if focused {
-        Frame::new().fill(theme::FIELD).stroke(Stroke::new(1.0, theme::ACCENT)).corner_radius(6)
+        Frame::new().fill(theme::field()).stroke(Stroke::new(1.0, theme::accent())).corner_radius(6)
     } else {
         Frame::new().stroke(Stroke::new(1.0, Color32::TRANSPARENT))
     }
@@ -472,14 +472,14 @@ pub fn editable_title(ui: &mut Ui, salt: &str, name: &str, size: f32) -> Option<
         None => {
             ui.data_mut(|d| d.remove::<Renaming>(id));
             ui.label(theme::tw(name, size, 700.0, 92.0));
-            if icon_button_sized(ui, Icon::Pencil, "Rename", 28.0, theme::TEXT3).clicked() {
+            if icon_button_sized(ui, Icon::Pencil, "Rename", 28.0, theme::text3()).clicked() {
                 start_rename(ui.ctx(), salt, name);
             }
         }
         Some(mut state) => {
             let focused = Frame::new()
-                .fill(theme::FIELD)
-                .stroke(Stroke::new(1.0, theme::ACCENT))
+                .fill(theme::field())
+                .stroke(Stroke::new(1.0, theme::accent()))
                 .corner_radius(8)
                 .inner_margin(Margin::symmetric(8, 4));
             let field =
@@ -522,11 +522,11 @@ fn switch_sized(ui: &mut Ui, on: &mut bool, label: &str, size: Vec2) -> Response
     }
     if ui.is_rect_visible(rect) {
         let p = ui.painter();
-        p.rect_filled(rect, size.y / 2.0, if *on { theme::ACCENT } else { theme::RAISED_HOVER });
+        p.rect_filled(rect, size.y / 2.0, if *on { theme::accent() } else { theme::raised_hover() });
         let r = size.y / 2.0 - if size.y > 20.0 { 3.0 } else { 2.0 };
         let inset = size.y / 2.0;
         let x = if *on { rect.right() - inset } else { rect.left() + inset };
-        p.circle_filled(pos2(x, rect.center().y), r, if *on { theme::ON_ACCENT } else { theme::TEXT2 });
+        p.circle_filled(pos2(x, rect.center().y), r, if *on { theme::on_accent() } else { theme::text2() });
     }
     resp.widget_info(|| WidgetInfo::selected(Role::Switch, ui.is_enabled(), *on, label));
     resp.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(label)
@@ -535,7 +535,7 @@ fn switch_sized(ui: &mut Ui, on: &mut bool, label: &str, size: Vec2) -> Response
 /// One choice out of a few, side by side.
 pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)], width: f32) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 34.0), Sense::hover());
-    ui.painter().rect_filled(rect, 9.0, theme::FIELD);
+    ui.painter().rect_filled(rect, 9.0, theme::field());
     let inner = rect.shrink(3.0);
     let n = options.len().max(1) as f32;
     let w = (inner.width() - 2.0 * (n - 1.0)) / n;
@@ -550,9 +550,9 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T,
         }
         let p = ui.painter();
         if on {
-            p.rect_filled(r, 7.0, theme::HOVER);
+            p.rect_filled(r, 7.0, theme::hover());
         }
-        let color = if on || seg.hovered() { theme::TEXT } else { theme::TEXT2 };
+        let color = if on || seg.hovered() { theme::text1() } else { theme::text2() };
         let weight = if on { 650.0 } else { 600.0 };
         theme::text_max(p, r.center(), Align2::CENTER_CENTER, label, 12.5, weight, color, w - 6.0);
         seg.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *label));
@@ -585,7 +585,7 @@ pub fn stepper(ui: &mut Ui, text: &str, start: &str, width: f32) -> Step {
     let height = target(ui, 32.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let p = ui.painter().clone();
-    p.rect(rect, 8.0, theme::FIELD, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+    p.rect(rect, 8.0, theme::field(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
     let mut out = Step::Same;
     let step = (height - 4.0).max(28.0);
     for (sign, icon, r) in [
@@ -595,9 +595,9 @@ pub fn stepper(ui: &mut Ui, text: &str, start: &str, width: f32) -> Step {
         let tip = if sign < 0 { "Less" } else { "More" };
         let b = ui.interact(r, resp.id.with(sign), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
         if b.hovered() {
-            p.rect_filled(r.shrink(2.0), 6.0, theme::GHOST_HOVER);
+            p.rect_filled(r.shrink(2.0), 6.0, theme::ghost_hover());
         }
-        icons::paint(&p, Rect::from_center_size(r.center(), Vec2::splat(13.0)), icon, theme::TEXT2);
+        icons::paint(&p, Rect::from_center_size(r.center(), Vec2::splat(13.0)), icon, theme::text2());
         b.widget_info(|| WidgetInfo::labeled(Role::Button, true, tip));
         if b.clicked() {
             out = Step::By(sign);
@@ -635,7 +635,7 @@ pub fn stepper(ui: &mut Ui, text: &str, start: &str, width: f32) -> Step {
             ui.ctx().request_repaint();
         }
     } else {
-        theme::text_max(&p, rect.center(), Align2::CENTER_CENTER, text, 13.0, 400.0, theme::TEXT, width - 60.0);
+        theme::text_max(&p, rect.center(), Align2::CENTER_CENTER, text, 13.0, 400.0, theme::text1(), width - 60.0);
         let zone = ui.interact(middle, id.with("zone"), Sense::click()).on_hover_cursor(CursorIcon::Text);
         zone.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
         if zone.clicked() {
@@ -721,15 +721,15 @@ fn track(p: &Painter, rect: Rect, from: f32, to: f32) {
     p.rect_filled(
         Rect::from_min_max(pos2(rect.left() + 6.0, y - 2.0), pos2(rect.right() - 6.0, y + 2.0)),
         2.0,
-        theme::FIELD,
+        theme::field(),
     );
     let (a, b) = (x(from.min(to)), x(from.max(to)));
-    p.rect_filled(Rect::from_min_max(pos2(a, y - 2.0), pos2(b, y + 2.0)), 2.0, theme::VALUE);
+    p.rect_filled(Rect::from_min_max(pos2(a, y - 2.0), pos2(b, y + 2.0)), 2.0, theme::value());
 }
 
 fn thumb(p: &Painter, rect: Rect, t: f32) {
     let x = rect.left() + 6.0 + t.clamp(0.0, 1.0) * (rect.width() - 12.0);
-    p.circle_filled(pos2(x, rect.center().y), 6.0, theme::TEXT);
+    p.circle_filled(pos2(x, rect.center().y), 6.0, theme::text1());
 }
 
 fn at(rect: Rect, pos: Pos2) -> f32 {
@@ -790,13 +790,13 @@ pub fn dial(ui: &mut Ui, t: &mut f32, size: f32, color: Color32) -> Response {
         let c = rect.center();
         let r = size / 2.0 - 2.0;
         let (a0, a1) = (0.75 * PI, 2.25 * PI);
-        arc(p, c, r, a0, a1, Stroke::new(3.0, theme::FIELD));
+        arc(p, c, r, a0, a1, Stroke::new(3.0, theme::field()));
         arc(p, c, r, a0, a0 + (a1 - a0) * t.clamp(0.0, 1.0), Stroke::new(3.0, color));
         let hot = resp.hovered() || resp.dragged();
-        p.circle_filled(c, r - 4.5, if hot { theme::RAISED_HOVER } else { theme::HOVER });
+        p.circle_filled(c, r - 4.5, if hot { theme::raised_hover() } else { theme::hover() });
         let a = a0 + (a1 - a0) * *t;
         let dir = vec2(a.cos(), a.sin());
-        p.line_segment([c + dir * (r * 0.2), c + dir * (r - 5.5)], Stroke::new(1.75, theme::TEXT2));
+        p.line_segment([c + dir * (r * 0.2), c + dir * (r - 5.5)], Stroke::new(1.75, theme::text2()));
     }
     resp.on_hover_cursor(CursorIcon::Grab)
 }
@@ -843,9 +843,13 @@ fn knob_sized(
         let p = ui.painter();
         let c = pos2(rect.center().x, rect.top() + top);
         let (a0, a1) = (0.75 * PI, 2.25 * PI);
-        arc(p, c, r, a0, a1, Stroke::new(stroke, theme::FIELD));
+        arc(p, c, r, a0, a1, Stroke::new(stroke, theme::field()));
         arc(p, c, r, a0, a0 + (a1 - a0) * t, Stroke::new(stroke, color));
-        p.circle_filled(c, inner, if resp.hovered() || resp.dragged() { theme::RAISED_HOVER } else { theme::HOVER });
+        p.circle_filled(
+            c,
+            inner,
+            if resp.hovered() || resp.dragged() { theme::raised_hover() } else { theme::hover() },
+        );
         let max = rect.width() + 4.0;
         let (name_y, value_y, size) = if small { (40.0, 56.0, 11.5) } else { (56.0, 72.0, 12.0) };
         theme::text_max(p, pos2(c.x, rect.top() + name_y), Align2::CENTER_TOP, info.name, size, 400.0, name_color, max);
@@ -857,7 +861,7 @@ fn knob_sized(
             &v,
             size + 1.0,
             600.0,
-            theme::TEXT,
+            theme::text1(),
             max,
         );
     }
@@ -903,13 +907,13 @@ pub fn chip(ui: &mut Ui, text: &str, fill: Color32, color: Color32) -> Response 
 /// The position under the pointer on a ruler: a line from `top` to `bottom` at `x`, named on a
 /// chip at the top that stays inside `within`.
 pub fn cursor(p: &Painter, x: f32, top: f32, bottom: f32, label: &str, within: Rect) {
-    p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(1.0, theme::TEXT));
+    p.line_segment([pos2(x, top), pos2(x, bottom)], Stroke::new(1.0, theme::text1()));
     let g = theme::galley(p, label, 11.0, 600.0, 300.0);
     let w = g.size().x + 16.0;
     let cx = x.clamp(within.left() + w / 2.0, (within.right() - w / 2.0).max(within.left() + w / 2.0));
     let chip = Rect::from_center_size(pos2(cx, top + 9.0), vec2(w, 18.0));
-    p.rect_filled(chip, 6.0, theme::HOVER);
-    p.galley(chip.center() - g.size() / 2.0, g, theme::TEXT);
+    p.rect_filled(chip, 6.0, theme::hover());
+    p.galley(chip.center() - g.size() / 2.0, g, theme::text1());
 }
 
 /// A dashed rounded outline.
@@ -940,10 +944,10 @@ pub fn drop_zone(ui: &mut Ui, size: Vec2, text: &str) -> Response {
     let over = egui::DragAndDrop::has_any_payload(ui.ctx()) && resp.contains_pointer();
     let p = ui.painter();
     if over {
-        p.rect_filled(rect, 10.0, theme::ACCENT.gamma_multiply(0.08));
+        p.rect_filled(rect, 10.0, theme::accent().gamma_multiply(0.08));
     }
-    dashed(p, rect.shrink(0.75), 10.0, if over { theme::ACCENT } else { theme::DASH });
-    let color = if over || resp.hovered() { theme::TEXT2 } else { theme::TEXT3 };
+    dashed(p, rect.shrink(0.75), 10.0, if over { theme::accent() } else { theme::dash() });
+    let color = if over || resp.hovered() { theme::text2() } else { theme::text3() };
     let g = theme::galley_wrap(p, text, 12.5, 400.0, (rect.width() - 24.0).max(20.0));
     let tall = g.size().y > 20.0 || rect.height() > 70.0;
     // The galley is centered on the x it is painted at.
@@ -986,8 +990,8 @@ pub fn badge(p: &Painter, center: Pos2, count: usize) {
     let text = count.to_string();
     let g = theme::galley(p, &text, 12.0, 650.0, 60.0);
     let rect = Rect::from_center_size(center, vec2((g.size().x + 12.0).max(20.0), 20.0));
-    p.rect_filled(rect, 10.0, theme::PROBLEM_FILL);
-    p.galley(rect.center() - g.size() / 2.0, g, theme::PROBLEM_LIGHT);
+    p.rect_filled(rect, 10.0, theme::problem_fill());
+    p.galley(rect.center() - g.size() / 2.0, g, theme::problem_light());
 }
 
 /// A screen title.
@@ -1002,17 +1006,17 @@ pub fn heading(ui: &mut Ui, text: &str) -> Response {
 
 /// A dim line of help; wraps.
 pub fn hint(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Label::new(theme::t(text, 12.5, 400.0).color(theme::TEXT3)).wrap())
+    ui.add(egui::Label::new(theme::t(text, 12.5, 400.0).color(theme::text3())).wrap())
 }
 
 /// A field label.
 pub fn label(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Label::new(theme::t(text, 12.5, 400.0).color(theme::TEXT3)).truncate())
+    ui.add(egui::Label::new(theme::t(text, 12.5, 400.0).color(theme::text3())).truncate())
 }
 
 /// A cable between two parts of a chain: pink carries MIDI, cyan carries audio.
 pub fn cable(p: &Painter, a: Pos2, b: Pos2, midi: bool) {
-    let color = if midi { theme::MIDI.color } else { theme::AUDIO.color };
+    let color = if midi { theme::midi().color } else { theme::audio().color };
     p.line_segment([a, b], Stroke::new(2.0, color));
 }
 
@@ -1075,10 +1079,10 @@ pub fn keyboard(
         }
         note += 1;
     }
-    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, theme::KEY_EDGE);
+    p.rect_filled(rect, egui::CornerRadius { nw: 0, ne: 0, sw: 6, se: 6 }, theme::key_edge());
     let bottom = egui::CornerRadius { nw: 0, ne: 0, sw: 4, se: 4 };
     for (n, r) in &whites {
-        p.rect_filled(*r, bottom, color(*n).unwrap_or(theme::KEY_WHITE));
+        p.rect_filled(*r, bottom, color(*n).unwrap_or(theme::key_white()));
         if n % 12 == 0 {
             theme::text(
                 p,
@@ -1087,12 +1091,12 @@ pub fn keyboard(
                 &note_name(*n),
                 10.0,
                 600.0,
-                theme::KEY_LABEL,
+                theme::key_label(),
             );
         }
     }
     for (n, r) in &blacks {
-        p.rect_filled(*r, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, color(*n).unwrap_or(theme::KEY_BLACK));
+        p.rect_filled(*r, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, color(*n).unwrap_or(theme::key_black()));
     }
     let mut out = Vec::new();
     let pressed = resp.is_pointer_button_down_on();

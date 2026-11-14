@@ -145,14 +145,14 @@ pub(crate) fn meter(ui: &mut Ui, m: &mut Meters, tap: &str, midi: bool, out: boo
 }
 
 fn paint(p: &egui::Painter, rect: Rect, m: &Meters, s: &Smooth, midi: bool, out: bool) {
-    p.rect(rect, 6.0, theme::FIELD, Stroke::new(1.0, theme::EDGE), StrokeKind::Inside);
+    p.rect(rect, 6.0, theme::field(), Stroke::new(1.0, theme::edge()), StrokeKind::Inside);
     let led = Rect::from_center_size(pos2(rect.center().x, rect.top() + 6.0), vec2(6.0, 4.0));
     let lit = if midi {
-        (m.now - s.light < LIGHT).then_some(theme::MIDI.color)
+        (m.now - s.light < LIGHT).then_some(theme::midi().color)
     } else {
-        (out && s.over).then_some(theme::PROBLEM)
+        (out && s.over).then_some(theme::problem())
     };
-    p.rect_filled(led, 2.0, lit.unwrap_or(theme::HOVER));
+    p.rect_filled(led, 2.0, lit.unwrap_or(theme::hover()));
     let bars =
         Rect::from_min_max(pos2(rect.left() + 4.0, led.bottom() + 3.0), pos2(rect.right() - 4.0, rect.bottom() - 4.0));
     let fill = |r: Rect, t: f32, c: Color32| {
@@ -161,20 +161,20 @@ fn paint(p: &egui::Painter, rect: Rect, m: &Meters, s: &Smooth, midi: bool, out:
     };
     if midi {
         let r = Rect::from_center_size(bars.center(), vec2(6.0, bars.height()));
-        p.rect_filled(r, 2.0, theme::HOVER);
-        fill(r, m.midi_bar(s), theme::MIDI.color);
+        p.rect_filled(r, 2.0, theme::hover());
+        fill(r, m.midi_bar(s), theme::midi().color);
         return;
     }
     for ch in 0..2 {
         let x = bars.center().x + if ch == 0 { -5.0 } else { 1.0 };
         let r = Rect::from_min_size(pos2(x, bars.top()), vec2(4.0, bars.height()));
-        p.rect_filled(r, 2.0, theme::HOVER);
-        fill(r, s.peak[ch], theme::AUDIO.color.gamma_multiply(0.45));
-        fill(r, s.rms[ch], theme::AUDIO.color);
+        p.rect_filled(r, 2.0, theme::hover());
+        fill(r, s.peak[ch], theme::audio().color.gamma_multiply(0.45));
+        fill(r, s.rms[ch], theme::audio().color);
         let (h, _) = s.hold[ch];
         if h > 0.0 {
             let y = r.bottom() - r.height() * h;
-            p.rect_filled(Rect::from_min_max(pos2(r.left(), y - 1.0), pos2(r.right(), y + 1.0)), 0.0, theme::TEXT);
+            p.rect_filled(Rect::from_min_max(pos2(r.left(), y - 1.0), pos2(r.right(), y + 1.0)), 0.0, theme::text1());
         }
     }
 }

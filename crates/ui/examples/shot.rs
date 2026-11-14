@@ -3,7 +3,8 @@
 //! `cargo run -p backline-ui --example shot -- OUT_DIR [page[:song[:scene[:block]]] ...]`
 //!
 //! `SHOT_SIZE=1194x834` sets the window, `SHOT_TOUCH=1` lays out for touch, `SHOT_CLICK=Share`
-//! clicks what has that label first (several: comma-separated).
+//! clicks what has that label first (several: comma-separated), `SHOT_LIGHT=1` uses light colors,
+//! `SHOT_FRAME=1` draws the desktop window's own frame.
 
 use backline_app::{App, Page};
 use backline_engine::Engine;
@@ -17,7 +18,7 @@ fn main() -> Result<(), String> {
     let dir = std::env::temp_dir().join("backline-shot");
     let _ = std::fs::remove_dir_all(&dir);
     backline_app::demo::write(&dir)?;
-    let settings = Settings::default();
+    let settings = Settings { light: std::env::var_os("SHOT_LIGHT").is_some(), ..Settings::default() };
     let app = Arc::new(Mutex::new(App::open(&dir, settings.clone(), Engine::offline(&settings))?));
     let pages =
         if args.len() > 1 { args[1..].to_vec() } else { vec!["home".into(), "instruments".into(), "songs".into()] };
@@ -43,7 +44,8 @@ fn main() -> Result<(), String> {
             a.sync();
         }
         let touch = std::env::var_os("SHOT_TOUCH").is_some();
-        let services = backline_ui::Services { touch, ..Default::default() };
+        let frameless = std::env::var_os("SHOT_FRAME").is_some();
+        let services = backline_ui::Services { touch, frameless, ..Default::default() };
         let mut shell = backline_ui::Shell::new(Arc::clone(&app), services);
         let size = std::env::var("SHOT_SIZE").unwrap_or_else(|_| "1440x960".into());
         let (w, h) = size.split_once('x').ok_or("SHOT_SIZE is WxH")?;

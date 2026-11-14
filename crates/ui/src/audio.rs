@@ -7,9 +7,7 @@ use crate::widgets::{self, Look};
 use crate::{View, songs, theme};
 use backline_app::App;
 use backline_model::{AudioBlock, Block, BlockKind, Fade, TempoMap, WarpMarker, WarpMode, bar_len};
-use egui::{
-    Align, Align2, Color32, CursorIcon, Key, Layout, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2,
-};
+use egui::{Align, Align2, CursorIcon, Key, Layout, Painter, Pos2, Rect, Sense, Shape, Stroke, Ui, pos2, vec2};
 use std::collections::HashMap;
 
 const SIDE: f32 = 236.0;
@@ -87,14 +85,14 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, song: &str, b: &m
     ui.painter().rect_filled(
         Rect::from_min_size(pos2(side.right(), area.top()), vec2(1.0, area.height())),
         0.0,
-        theme::EDGE,
+        theme::edge(),
     );
     widgets::region(ui, side.shrink2(vec2(16.0, 14.0)), |ui| {
         ui.spacing_mut().item_spacing.y = 8.0;
         egui::ScrollArea::vertical().id_salt("audio_side").auto_shrink([false, false]).show(ui, |ui| {
             blocks::plays_through(ui, app, v, false, &mut a.patch, &mut a.output, SIDE - 32.0);
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(line, 0.0, theme::EDGE);
+            ui.painter().rect_filled(line, 0.0, theme::edge());
             gain(ui, a, 92.0);
             setting(ui, "Transpose", |ui| {
                 let text = signed(i32::from(a.transpose), "st");
@@ -122,7 +120,7 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, song: &str, b: &m
     ui.painter().rect_filled(
         Rect::from_min_size(pos2(main.left(), tool.bottom()), vec2(main.width(), 1.0)),
         0.0,
-        theme::EDGE,
+        theme::edge(),
     );
     let ruler = Rect::from_min_max(
         pos2(main.left() + 12.0, tool.bottom() + 1.0),
@@ -135,7 +133,7 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, song: &str, b: &m
 fn gain(ui: &mut Ui, a: &mut AudioBlock, width: f32) {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
-        ui.add_sized([56.0, 16.0], egui::Label::new(theme::t("Gain", 12.5, 400.0).color(theme::TEXT3)));
+        ui.add_sized([56.0, 16.0], egui::Label::new(theme::t("Gain", 12.5, 400.0).color(theme::text3())));
         let mut t = (a.gain_db + 60.0) / 72.0;
         let r = widgets::slider(ui, &mut t, width);
         if r.changed() {
@@ -144,7 +142,7 @@ fn gain(ui: &mut Ui, a: &mut AudioBlock, width: f32) {
         if r.double_clicked() {
             a.gain_db = 0.0;
         }
-        ui.label(theme::t(db(a.gain_db), 13.0, 400.0).color(theme::TEXT2));
+        ui.label(theme::t(db(a.gain_db), 13.0, 400.0).color(theme::text2()));
     });
 }
 
@@ -192,14 +190,14 @@ fn fade_line(p: &Painter, r: Rect, fade: Fade, out: bool) {
     let mut shade: Vec<Pos2> = pts.clone();
     shade.push(pos2(x0 + w, r.top()));
     shade.push(pos2(x0, r.top()));
-    let mesh_color = Color32::from_rgba_unmultiplied(17, 18, 27, 184);
+    let mesh_color = theme::field().gamma_multiply(0.72);
     for s in shade.windows(2) {
         if let [a, b] = s {
             let top = |q: Pos2| pos2(q.x, r.top());
             p.add(Shape::convex_polygon(vec![*a, *b, top(*b), top(*a)], mesh_color, Stroke::NONE));
         }
     }
-    p.add(Shape::line(pts, Stroke::new(1.5, theme::TEXT)));
+    p.add(Shape::line(pts, Stroke::new(1.5, theme::text1())));
 }
 
 /// The ruler and the waveform, the whole file across. Dragged: fades, their bend, warp markers,
@@ -227,7 +225,7 @@ fn waveform(
     let from = offset;
     let to = (offset + a.file_seconds(map, offset, at, at + len)).min(secs);
     let p = ui.painter().clone();
-    p.rect_filled(r, 9.0, theme::FIELD);
+    p.rect_filled(r, 9.0, theme::field());
     let id = ui.scope_id().with("wave");
     let resp = ui.interact(r.expand2(vec2(8.0, 0.0)), id, Sense::click_and_drag());
     let head = ui.interact(ruler, id.with("head"), Sense::click_and_drag());
@@ -239,18 +237,18 @@ fn waveform(
     match &peaks {
         Some(pk) => {
             let span = Span { secs, from: 0.0, span: secs, looped: false, reverse: a.reverse };
-            blocks::wave(&q, r.shrink2(vec2(0.0, 18.0)), pk, span, theme::AUDIO.color.gamma_multiply(0.8));
+            blocks::wave(&q, r.shrink2(vec2(0.0, 18.0)), pk, span, theme::audio().color.gamma_multiply(0.8));
         }
         None => {
-            theme::text(&q, r.center(), Align2::CENTER_CENTER, "The file can't be read", 13.0, 400.0, theme::PROBLEM);
+            theme::text(&q, r.center(), Align2::CENTER_CENTER, "The file can't be read", 13.0, 400.0, theme::problem());
         }
     }
     // Outside the clip is dimmed.
-    let dim = Color32::from_rgba_unmultiplied(17, 18, 27, 170);
+    let dim = theme::field().gamma_multiply(0.67);
     q.rect_filled(Rect::from_min_max(r.min, pos2(x(from), r.bottom())), 0.0, dim);
     q.rect_filled(Rect::from_min_max(pos2(x(to), r.top()), r.max), 0.0, dim);
     for h in &hits {
-        q.rect_filled(Rect::from_min_size(pos2(x(*h), r.top() + 2.0), vec2(1.0, 7.0)), 0.0, theme::TEXT3);
+        q.rect_filled(Rect::from_min_size(pos2(x(*h), r.top() + 2.0), vec2(1.0, 7.0)), 0.0, theme::text3());
     }
     // Fades, in the file's time.
     let fade_secs = |beats: f64| a.file_seconds(map, offset, at, at + beats);
@@ -265,12 +263,12 @@ fn waveform(
     }
     let handles = [(fi_x, Drag::FadeIn), (fo_x, Drag::FadeOut)];
     for (hx, _) in handles {
-        p.circle(pos2(hx, fade_top), 7.0, theme::TEXT, Stroke::new(2.0, theme::FIELD));
+        p.circle(pos2(hx, fade_top), 7.0, theme::text1(), Stroke::new(2.0, theme::field()));
     }
     // Warp markers.
     if a.warp.on {
         for (k, m) in a.warp.markers.iter().enumerate() {
-            let c = if v.audio.marker == Some(k) { theme::ACCENT } else { theme::TEMPO.text };
+            let c = if v.audio.marker == Some(k) { theme::accent() } else { theme::tempo().text };
             let mx = x(m.at);
             q.rect_filled(Rect::from_min_max(pos2(mx - 1.0, r.top()), pos2(mx + 1.0, r.bottom())), 0.0, c);
             q.rect_filled(Rect::from_min_size(pos2(mx - 5.0, r.top()), vec2(10.0, 12.0)), 3.0, c);
@@ -280,7 +278,7 @@ fn waveform(
     ruler_marks(&p, ruler, x(from), x(to));
     if looped {
         let brace = Rect::from_min_max(pos2(x(from), ruler.top()), pos2(x(to), ruler.top() + 4.0));
-        p.rect_filled(brace, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, theme::TEXT2);
+        p.rect_filled(brace, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, theme::text2());
     }
     bars(&p, ruler, &a, map, at, offset, len, &x);
 
@@ -390,7 +388,7 @@ fn waveform(
 
 /// The clip's start and end flags.
 fn ruler_marks(p: &Painter, r: Rect, a: f32, z: f32) {
-    let c = theme::TEXT2;
+    let c = theme::text2();
     let top = r.top() + 6.0;
     p.rect_filled(Rect::from_min_size(pos2(a, top), vec2(2.0, 12.0)), 0.0, c);
     p.add(Shape::convex_polygon(
@@ -417,7 +415,7 @@ fn bars(p: &Painter, r: Rect, a: &AudioBlock, map: &TempoMap, at: f64, offset: f
         let px = x(offset + a.file_seconds(map, offset, at, b)).max(r.left() + 14.0);
         if px - last >= 44.0 && px < r.right() - 16.0 {
             let text = map.bar_beat(b + 1e-9).0.to_string();
-            theme::text(p, pos2(px, r.top() + 5.0), Align2::LEFT_TOP, &text, 11.0, 500.0, theme::TEXT3);
+            theme::text(p, pos2(px, r.top() + 5.0), Align2::LEFT_TOP, &text, 11.0, 500.0, theme::text3());
             last = px;
         }
         k += bar;

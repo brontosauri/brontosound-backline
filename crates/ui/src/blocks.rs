@@ -18,7 +18,7 @@ use egui::{
 
 pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str) {
     let height = ui.available_height().max(120.0);
-    let frame = Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::EDGE)).corner_radius(14);
+    let frame = Frame::new().fill(theme::panel()).stroke(Stroke::new(1.0, theme::edge())).corner_radius(14);
     let shown = frame.show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.set_min_height(height - 2.0);
@@ -28,7 +28,7 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, services: &Servic
         match app.ui.blocks.clone().as_slice() {
             [] => {
                 ui.add_space((height / 2.0 - 12.0).max(10.0));
-                ui.vertical_centered(|ui| ui.label(theme::t("No block selected", 14.0, 400.0).color(theme::TEXT3)));
+                ui.vertical_centered(|ui| ui.label(theme::t("No block selected", 14.0, 400.0).color(theme::text3())));
             }
             [i] => _ = ui.push_id(*i, |ui| one(ui, app, v, services, song, *i, height)),
             many => several(ui, app, v, services, song, many),
@@ -46,7 +46,7 @@ fn title(ui: &mut Ui, icon: Icon, sig: (Color32, Color32), title: &str, sub: &st
         ui.spacing_mut().item_spacing.y = 0.0;
         ui.set_max_width((ui.available_width() - 300.0).max(120.0));
         ui.add(egui::Label::new(theme::t(title, 16.0, 650.0)).truncate());
-        ui.add(egui::Label::new(theme::t(sub, 13.0, 400.0).color(theme::TEXT2)).truncate());
+        ui.add(egui::Label::new(theme::t(sub, 13.0, 400.0).color(theme::text2())).truncate());
     });
 }
 
@@ -58,12 +58,12 @@ fn head(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
         });
     });
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(line, 0.0, theme::EDGE);
+    ui.painter().rect_filled(line, 0.0, theme::edge());
 }
 
 /// The three-dot button of a block: its menu.
 fn more(ui: &mut Ui, app: &App, v: &mut View) {
-    let r = widgets::icon_button_sized(ui, Icon::More, "More for this block", 36.0, theme::TEXT2);
+    let r = widgets::icon_button_sized(ui, Icon::More, "More for this block", 36.0, theme::text2());
     if r.clicked() {
         v.menu = actions::block_menu(app, r.rect.left_bottom() + vec2(-210.0, 4.0));
     }
@@ -103,7 +103,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
                 a.file_seconds(&map, b.offset, b.at, b.at + len)
             });
             let sub = format!("Audio clip · {} · {}", bars(app, song, &b), widgets::clock(secs));
-            let sig = theme::AUDIO;
+            let sig = theme::audio();
             head(ui, |ui| {
                 title(ui, Icon::Audio, (sig.tile, sig.color), &stem(&a.file), &sub);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -129,7 +129,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
                 };
             }
             let also = also_plays(app, song, &m.file);
-            let sig = theme::MIDI;
+            let sig = theme::midi();
             head(ui, |ui| {
                 title(ui, Icon::Midi, (sig.tile, sig.color), &stem(&m.file), &sub);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -142,7 +142,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
                         if widgets::secondary(ui, None, "Make unique").clicked() {
                             cmd = Some(Cmd::MakeUnique);
                         }
-                        widgets::chip(ui, text, theme::HOVER, theme::TEXT2);
+                        widgets::chip(ui, text, theme::hover(), theme::text2());
                     }
                 });
             });
@@ -167,7 +167,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
         BlockKind::Tempo(t) => {
             let name = if t.is_curve() { "Tempo curve" } else { "Tempo change" };
             let sub = tempo::place(app, song, &b, i);
-            let sig = theme::TEMPO;
+            let sig = theme::tempo();
             head(ui, |ui| {
                 title(ui, Icon::Tempo, (sig.tile, sig.text), name, &sub);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -182,7 +182,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
         BlockKind::Scene(s) => {
             let sub = format!("Scene · {}", bars(app, song, &b));
             let name = s.clone();
-            let sig = theme::SCENE;
+            let sig = theme::scene();
             head(ui, |ui| {
                 title(ui, Icon::Scene, (sig.tile, sig.color), &name, &sub);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -278,7 +278,7 @@ fn scene(ui: &mut Ui, app: &mut App, v: &mut View, song: &str, b: &mut Block) {
         ui.add_space(24.0);
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 72.0), Sense::hover());
         let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
-        p.rect_filled(rect, 9.0, theme::SCENE.fill);
+        p.rect_filled(rect, 9.0, theme::scene().fill);
         let px = (rect.width() - 16.0) / used.max(1.0) as f32;
         let period = t.looped.then_some(period);
         timeline::preview(&p, rect.translate(vec2(8.0, -14.0)), t, s, px, b.offset, period);
@@ -350,12 +350,12 @@ fn several(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: 
         })
         .collect();
     let mut cmd = None;
-    let sig = (theme::ACCENT_FILL, theme::ACCENT_TEXT);
+    let sig = (theme::accent_fill(), theme::accent_text());
     head(ui, |ui| {
         title(ui, Icon::All, sig, &what, &sub);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if widgets::icon_button_sized(ui, Icon::Trash, "Delete", 36.0, theme::TEXT2).clicked() {
+            if widgets::icon_button_sized(ui, Icon::Trash, "Delete", 36.0, theme::text2()).clicked() {
                 cmd = Some(Cmd::Delete);
             }
             if widgets::button(ui, Look::Secondary, None, "Deactivate", 36.0).clicked() {
@@ -633,7 +633,7 @@ fn arrow(ui: &mut Ui, width: f32, height: f32, midi: bool) {
     let y = rect.center().y;
     let p = ui.painter();
     widgets::cable(p, pos2(rect.left(), y), pos2(rect.right() - 9.0, y), midi);
-    let color = if midi { theme::MIDI.color } else { theme::AUDIO.color };
+    let color = if midi { theme::midi().color } else { theme::audio().color };
     let head = vec![pos2(rect.right() - 10.0, y - 6.0), pos2(rect.right(), y), pos2(rect.right() - 10.0, y + 6.0)];
     p.add(Shape::convex_polygon(head, color, Stroke::NONE));
 }
@@ -776,7 +776,7 @@ fn patch_change(ui: &mut Ui, app: &mut App, v: &mut View, pb: &mut PresetBlock) 
 fn patch_card(ui: &mut Ui, app: &App, v: &mut View, pb: &mut PresetBlock, title: f32) -> Rect {
     let (icon, sig) = chain::patch_look(&app.project, &pb.name);
     let frame = Frame::new()
-        .fill(theme::CARD)
+        .fill(theme::card())
         .stroke(Stroke::new(1.5, sig.edge))
         .corner_radius(14)
         .inner_margin(Margin::symmetric(18, 16));
@@ -799,7 +799,7 @@ fn patch_card(ui: &mut Ui, app: &App, v: &mut View, pb: &mut PresetBlock, title:
                 Some(p) => chain_preview(ui, &p.chain),
                 None => {
                     let text = format!("There is no patch called {}", pb.name);
-                    _ = ui.label(theme::t(text, 13.0, 400.0).color(theme::PROBLEM));
+                    _ = ui.label(theme::t(text, 13.0, 400.0).color(theme::problem()));
                 }
             }
         })
@@ -838,8 +838,8 @@ fn swap_zone(ui: &mut Ui, rect: Rect, pb: &mut PresetBlock) {
     }
     let p = ui.painter().clone();
     let zone = rect.shrink(6.0);
-    p.rect_filled(rect, 14.0, theme::CARD.gamma_multiply(0.75));
-    p.rect(zone, 9.0, theme::ACCENT_FILL, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+    p.rect_filled(rect, 14.0, theme::card().gamma_multiply(0.75));
+    p.rect(zone, 9.0, theme::accent_fill(), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
     let text = format!("Replace {}", pb.name);
     theme::text_max(
         &p,
@@ -848,7 +848,7 @@ fn swap_zone(ui: &mut Ui, rect: Rect, pb: &mut PresetBlock) {
         &text,
         12.5,
         600.0,
-        theme::ACCENT_TEXT,
+        theme::accent_text(),
         zone.width() - 12.0,
     );
     let z = ui.interact(zone, ui.scope_id().with("swap_zone"), Sense::hover());
@@ -866,7 +866,7 @@ fn chain_preview(ui: &mut Ui, chain: &[Slot]) {
         for (i, s) in chain.iter().enumerate() {
             if i > 0 {
                 let (r, _) = ui.allocate_exact_size(vec2(12.0, 22.0), Sense::hover());
-                icons::paint(ui.painter(), r.shrink2(vec2(0.0, 5.0)), Icon::Right, theme::FAINT);
+                icons::paint(ui.painter(), r.shrink2(vec2(0.0, 5.0)), Icon::Right, theme::faint());
             }
             match &s.kind {
                 SlotKind::Layers { layers } => {
@@ -889,7 +889,7 @@ fn chain_preview(ui: &mut Ui, chain: &[Slot]) {
 }
 
 fn rack_box(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
-    Frame::new().stroke(Stroke::new(1.0, theme::EDGE)).corner_radius(8).inner_margin(5).show(ui, |ui| {
+    Frame::new().stroke(Stroke::new(1.0, theme::edge())).corner_radius(8).inner_margin(5).show(ui, |ui| {
         ui.vertical(add);
     });
 }

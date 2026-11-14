@@ -62,7 +62,7 @@ fn header(ui: &mut Ui, app: &mut App, health: &Health) {
             } else {
                 "Nothing is working yet."
             };
-            ui.label(theme::t(sub, 15.0, 400.0).color(theme::TEXT2));
+            ui.label(theme::t(sub, 15.0, 400.0).color(theme::text2()));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             if widgets::button(ui, Look::Secondary, Some(Icon::Refresh), "Check again", 36.0).clicked() {
@@ -128,7 +128,7 @@ fn signal_path(ui: &mut Ui, app: &mut App, health: &Health) {
             } else {
                 (pos2(x, rect.top()), Align2::LEFT_TOP)
             };
-            theme::text(p, pos, anchor, label, 13.0, 400.0, theme::TEXT3);
+            theme::text(p, pos, anchor, label, 13.0, 400.0, theme::text3());
         }
         let top = rect.top() + 32.0;
         let cy = top + body / 2.0;
@@ -149,11 +149,11 @@ fn signal_path(ui: &mut Ui, app: &mut App, health: &Health) {
         }
         // Backline.
         let core = pos2(x_core + 48.0, cy);
-        p.circle(core, 47.0, theme::CARD, Stroke::new(2.0, theme::ACCENT));
-        icons::paint(p, Rect::from_center_size(core, Vec2::splat(44.0)), Icon::Pulse, theme::ACCENT);
+        p.circle(core, 47.0, theme::card(), Stroke::new(2.0, theme::accent()));
+        icons::paint(p, Rect::from_center_size(core, Vec2::splat(44.0)), Icon::Pulse, theme::accent());
         let (ok, total) = health.plugins;
         let plugins = format!("{ok} of {total} plug-ins");
-        let color = if ok == total { theme::TEXT2 } else { theme::PROBLEM };
+        let color = if ok == total { theme::text2() } else { theme::problem() };
         theme::text(p, pos2(core.x, cy + 56.0), Align2::CENTER_TOP, &plugins, 12.5, 400.0, color);
         // Interface.
         let line = Stroke::new(2.0, theme::status(audio_ok));
@@ -181,20 +181,20 @@ fn signal_path(ui: &mut Ui, app: &mut App, health: &Health) {
 /// A card in the signal path; `ok` `None` shows no light.
 fn device(p: &Painter, r: Rect, icon: Icon, name: &str, status: &str, ok: Option<bool>) {
     let bad = ok == Some(false);
-    let edge = if bad { theme::PROBLEM_EDGE } else { theme::CARD };
-    p.rect(r, 12.0, theme::CARD, Stroke::new(1.0, edge), StrokeKind::Inside);
+    let edge = if bad { theme::problem_edge() } else { theme::card() };
+    p.rect(r, 12.0, theme::card(), Stroke::new(1.0, edge), StrokeKind::Inside);
     let tile = Rect::from_min_size(pos2(r.left() + 14.0, r.center().y - 20.0), Vec2::splat(40.0));
-    let (bg, fg) = if bad { (theme::PROBLEM_FILL, theme::PROBLEM_TEXT) } else { (theme::HOVER, theme::TEXT) };
+    let (bg, fg) = if bad { (theme::problem_fill(), theme::problem_text()) } else { (theme::hover(), theme::text1()) };
     widgets::paint_tile(p, tile, icon, bg, fg);
     let x = tile.right() + 12.0;
     let max = r.right() - x - 10.0;
-    theme::text_max(p, pos2(x, r.center().y - 2.0), Align2::LEFT_BOTTOM, name, 14.0, 600.0, theme::TEXT, max);
+    theme::text_max(p, pos2(x, r.center().y - 2.0), Align2::LEFT_BOTTOM, name, 14.0, 600.0, theme::text1(), max);
     let mut sx = x;
     if let Some(ok) = ok {
         p.circle_filled(pos2(x + 3.5, r.center().y + 10.0), 3.5, theme::status(ok));
         sx += 13.0;
     }
-    let color = if bad { theme::PROBLEM } else { theme::TEXT2 };
+    let color = if bad { theme::problem() } else { theme::text2() };
     theme::text_max(p, pos2(sx, r.center().y + 10.0), Align2::LEFT_CENTER, status, 12.5, 400.0, color, max - 13.0);
 }
 
@@ -214,9 +214,9 @@ fn curve(p: &Painter, a: Pos2, b: Pos2, ok: bool) {
         })
         .collect();
     if ok {
-        p.add(Shape::line(pts, Stroke::new(2.0, theme::READY)));
+        p.add(Shape::line(pts, Stroke::new(2.0, theme::ready())));
     } else {
-        p.extend(Shape::dashed_line(&pts, Stroke::new(2.0, theme::PROBLEM), 4.0, 5.0));
+        p.extend(Shape::dashed_line(&pts, Stroke::new(2.0, theme::problem()), 4.0, 5.0));
     }
 }
 
@@ -257,7 +257,7 @@ fn fixes(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
             widgets::card().inner_margin(Margin::symmetric(16, 14)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    widgets::tile(ui, Icon::Check, theme::READY_FILL, theme::READY, 36.0);
+                    widgets::tile(ui, Icon::Check, theme::ready_fill(), theme::ready(), 36.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(theme::t("Nothing to fix", 14.5, 600.0));
@@ -277,9 +277,9 @@ fn fixes(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
         }
         if !passed.is_empty() {
             let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-            ui.painter().rect_filled(line, 0.0, theme::EDGE);
+            ui.painter().rect_filled(line, 0.0, theme::edge());
             ui.horizontal(|ui| {
-                ui.label(theme::t("Ready", 14.0, 600.0).color(theme::TEXT2));
+                ui.label(theme::t("Ready", 14.0, 600.0).color(theme::text2()));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let n = passed.len();
                     widgets::label(ui, &if n == 1 { "1 check passed".into() } else { format!("{n} checks passed") });
@@ -290,7 +290,7 @@ fn fixes(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
                     if let Some(col) = cols.get_mut(i % 2) {
                         col.horizontal(|ui| {
                             let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-                            icons::paint(ui.painter(), r, Icon::Check, theme::READY);
+                            icons::paint(ui.painter(), r, Icon::Check, theme::ready());
                             ui.add(egui::Label::new(theme::t(&c.what, 13.5, 400.0)).wrap());
                         });
                     }
@@ -309,9 +309,9 @@ fn problem(ui: &mut Ui, c: &Check) -> Option<(Page, Option<String>)> {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let (fill, color) = if c.warn {
-                (theme::ACCENT_FILL, theme::ACCENT_TEXT)
+                (theme::accent_fill(), theme::accent_text())
             } else {
-                (theme::PROBLEM_FILL, theme::PROBLEM_TEXT)
+                (theme::problem_fill(), theme::problem_text())
             };
             widgets::tile(ui, Icon::Alert, fill, color, 36.0);
             ui.add_space(4.0);
@@ -333,7 +333,7 @@ fn problem(ui: &mut Ui, c: &Check) -> Option<(Page, Option<String>)> {
                     ui.set_width(ui.available_width());
                     ui.spacing_mut().item_spacing.y = 3.0;
                     ui.add(egui::Label::new(theme::t(&c.what, 14.5, 600.0)).wrap());
-                    ui.add(egui::Label::new(theme::t(&c.fix, 13.0, 400.0).color(theme::TEXT2)).wrap());
+                    ui.add(egui::Label::new(theme::t(&c.fix, 13.0, 400.0).color(theme::text2())).wrap());
                 });
             });
         });
@@ -387,7 +387,15 @@ fn show_card(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
                 let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
                 let p = ui.painter();
                 let y = r.center().y;
-                theme::text(p, pos2(r.left(), y), Align2::LEFT_CENTER, &(i + 1).to_string(), 13.0, 400.0, theme::TEXT3);
+                theme::text(
+                    p,
+                    pos2(r.left(), y),
+                    Align2::LEFT_CENTER,
+                    &(i + 1).to_string(),
+                    13.0,
+                    400.0,
+                    theme::text3(),
+                );
                 let name = theme::text_max(
                     p,
                     pos2(r.left() + 28.0, y),
@@ -395,15 +403,15 @@ fn show_card(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
                     s,
                     14.0,
                     400.0,
-                    theme::TEXT,
+                    theme::text1(),
                     r.width() - 90.0,
                 );
                 if crate::song_problem(app, s).is_some() {
                     let warn = Rect::from_center_size(pos2(name.right() + 14.0, y), Vec2::splat(15.0));
-                    icons::paint(p, warn, Icon::Alert, theme::PROBLEM);
+                    icons::paint(p, warn, Icon::Alert, theme::problem());
                 }
                 let len = songs::seconds(app, s).map(widgets::clock).unwrap_or_default();
-                theme::text(p, pos2(r.right(), y), Align2::RIGHT_CENTER, &len, 13.0, 400.0, theme::TEXT3);
+                theme::text(p, pos2(r.right(), y), Align2::RIGHT_CENTER, &len, 13.0, 400.0, theme::text3());
             }
             if songs.is_empty() {
                 widgets::hint(ui, "This setlist has no songs yet. Add them on the Setlists page.");
@@ -423,7 +431,7 @@ fn show_card(ui: &mut Ui, app: &mut App, health: &Health, height: f32) -> f32 {
 fn go_live(ui: &mut Ui) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, 12.0, if resp.hovered() { theme::ACCENT_HOVER } else { theme::ACCENT });
+    p.rect_filled(rect, 12.0, if resp.hovered() { theme::accent_hover() } else { theme::accent() });
     let g = theme::galley_w(p, "Go live", 21.0, 750.0, 90.0, f32::INFINITY);
     let w = 20.0 + 12.0 + g.size().x;
     let left = rect.center().x - w / 2.0;
@@ -431,9 +439,9 @@ fn go_live(ui: &mut Ui) -> egui::Response {
         p,
         Rect::from_min_size(pos2(left, rect.center().y - 10.0), Vec2::splat(20.0)),
         Icon::Live,
-        theme::ON_ACCENT,
+        theme::on_accent(),
     );
-    p.galley(pos2(left + 32.0, rect.center().y - g.size().y / 2.0), g, theme::ON_ACCENT);
+    p.galley(pos2(left + 32.0, rect.center().y - g.size().y / 2.0), g, theme::on_accent());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Go live"));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

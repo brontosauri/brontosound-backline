@@ -116,6 +116,11 @@ impl eframe::App for Desktop {
         }
     }
 
+    /// Transparent: the corners outside the window's rounded frame show what is behind it.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn on_exit(&mut self) {
         if let Ok(mut app) = self.shell.app().lock() {
             app.engine.stop();
@@ -146,13 +151,16 @@ fn desktop(arg: Option<PathBuf>) -> Result<(), String> {
         reveal: Some(Box::new(reveal)),
         demo_dir: demo_dir(),
         touch: false,
+        frameless: true,
     };
     let shell = backline_ui::Shell::new(Arc::clone(&app), services);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(brand::NAME)
             .with_inner_size([1400.0, 900.0])
-            .with_min_inner_size([900.0, 600.0]),
+            .with_min_inner_size([900.0, 600.0])
+            .with_decorations(false)
+            .with_transparent(true),
         ..Default::default()
     };
     let result = eframe::run_native(

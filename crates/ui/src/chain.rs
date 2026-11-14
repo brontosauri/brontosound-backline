@@ -5,7 +5,7 @@
 
 use crate::icons::{self, Icon};
 use crate::meters::{self, Meters};
-use crate::theme::{self, INSTRUMENT, Signal};
+use crate::theme::{self, Signal};
 use crate::{Drag, widgets};
 use backline_devices::{Kind, ParamInfo, Unit};
 use backline_engine::Flow;
@@ -103,16 +103,12 @@ impl Ctx<'_> {
     }
 }
 
-/// Colors of a rack's layers, in order.
-pub(crate) const LAYERS: [Color32; 4] = [
-    Color32::from_rgb(0xE2, 0xCF, 0xFF),
-    Color32::from_rgb(0x9B, 0x7B, 0xE6),
-    Color32::from_rgb(0xC3, 0x9D, 0xEE),
-    Color32::from_rgb(0x7C, 0x5B, 0xC9),
-];
+/// Colors of a rack's layers, in order: dark, light.
+const LAYERS: [(u32, u32); 4] =
+    [(0xE2CFFF, 0x5B3587), (0x9B7BE6, 0x9B7BE6), (0xC39DEE, 0x885CB4), (0x7C5BC9, 0x6B46A3)];
 
 pub(crate) fn layer_color(i: usize) -> Color32 {
-    LAYERS.get(i % LAYERS.len()).copied().unwrap_or(theme::INSTRUMENT.color)
+    LAYERS.get(i % LAYERS.len()).map_or(theme::instrument().color, |(d, l)| theme::pick(*d, *l))
 }
 
 /// A slot's name and color.
@@ -122,8 +118,8 @@ pub(crate) fn label(s: &Slot) -> (String, Signal) {
             backline_devices::info(plugin).map_or_else(|| plugin.clone(), |i| i.name.to_string()),
             theme::kind(backline_devices::kind(plugin)),
         ),
-        SlotKind::Layers { .. } => ("Layers".into(), INSTRUMENT),
-        SlotKind::Preset { preset } => (preset.clone(), INSTRUMENT),
+        SlotKind::Layers { .. } => ("Layers".into(), theme::instrument()),
+        SlotKind::Preset { preset } => (preset.clone(), theme::instrument()),
         SlotKind::Chain { name, chain } => (name.clone(), look_of(flow_of(chain)).1),
     }
 }
@@ -143,9 +139,9 @@ fn flow_of(chain: &[Slot]) -> Flow {
 /// effects (MIDI to MIDI) or audio effects (audio to audio).
 fn look_of(flow: Flow) -> (Icon, Signal) {
     match flow {
-        Some((true, true)) => (Icon::Midi, theme::MIDI),
-        Some((false, false)) => (Icon::Audio, theme::AUDIO),
-        _ => (Icon::Keyboard, INSTRUMENT),
+        Some((true, true)) => (Icon::Midi, theme::midi()),
+        Some((false, false)) => (Icon::Audio, theme::audio()),
+        _ => (Icon::Keyboard, theme::instrument()),
     }
 }
 
@@ -423,7 +419,7 @@ fn node(
     p.circle_filled(c, r, if resp.hovered() { sig.edge } else { sig.tile });
     icons::paint(p, Rect::from_center_size(c, Vec2::splat(r * 0.9)), icon, sig.color);
     let at = pos2(c.x, c.y + r + 6.0);
-    let t = theme::text_max(p, at, Align2::CENTER_TOP, text, 12.5, 400.0, theme::TEXT2, width + 40.0);
+    let t = theme::text_max(p, at, Align2::CENTER_TOP, text, 12.5, 400.0, theme::text2(), width + 40.0);
     if !detail.is_empty() {
         theme::text_max(
             p,
@@ -432,7 +428,7 @@ fn node(
             detail,
             12.0,
             400.0,
-            theme::TEXT3,
+            theme::text3(),
             width + 40.0,
         );
     }
@@ -475,7 +471,7 @@ pub(crate) fn patch(ui: &mut Ui, chain: &mut Vec<Slot>, cx: &mut Ctx, input: &st
     let before = if i == 0 { String::new() } else { chain.get(i - 1).map(|s| s.id.clone()).unwrap_or_default() };
     let Some(slot) = chain.get_mut(i) else { return };
     let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(line, 0.0, theme::EDGE);
+    ui.painter().rect_filled(line, 0.0, theme::edge());
     ui.add_space(10.0);
     panel(ui, slot, trail.get(1..).unwrap_or_default(), cx, 0, near, &before, &[]);
 }
@@ -538,7 +534,7 @@ fn row(ui: &mut Ui, chain: &mut Vec<Slot>, cx: &mut Ctx, ends: &Ends) {
     let ui = &mut row;
     ui.spacing_mut().item_spacing.x = 0.0;
     let (midi_in, midi_out) = (fits.midi_at(chain, 0, ends.fixed), fits.midi_at(chain, n, ends.fixed));
-    let (icon, sig) = if midi_in { (Icon::Midi, theme::MIDI) } else { (Icon::Audio, theme::AUDIO) };
+    let (icon, sig) = if midi_in { (Icon::Midi, theme::midi()) } else { (Icon::Audio, theme::audio()) };
     node(ui, node_w, h, r, (icon, sig), ends.input.0, &ends.input.1);
     let mut insert: Option<(usize, Vec<Slot>)> = None;
     let mut op = None;
@@ -576,7 +572,7 @@ fn row(ui: &mut Ui, chain: &mut Vec<Slot>, cx: &mut Ctx, ends: &Ends) {
             }
         }
     }
-    let (icon, sig) = if midi_out { (Icon::Midi, theme::MIDI) } else { (Icon::Speaker, theme::AUDIO) };
+    let (icon, sig) = if midi_out { (Icon::Midi, theme::midi()) } else { (Icon::Speaker, theme::audio()) };
     node(ui, node_w, h, r, (icon, sig), ends.output.0, &ends.output.1);
     if let Some((i, slots)) = insert {
         if let Some(first) = slots.first() {
@@ -607,7 +603,7 @@ fn gap(
     let (rect, resp) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let c = rect.center();
     let p = ui.painter().clone();
-    let color = if midi { theme::MIDI.color } else { theme::AUDIO.color };
+    let color = if midi { theme::midi().color } else { theme::audio().color };
     let line = |p: &egui::Painter, a: f32, b: f32, color: Color32| {
         p.line_segment([pos2(a, c.y), pos2(b, c.y)], Stroke::new(2.0, color))
     };
@@ -616,24 +612,24 @@ fn gap(
             line(&p, rect.left(), rect.right(), color);
             let over = resp.dnd_hover_payload::<Drag>().is_some();
             if over {
-                p.circle_filled(c, 12.0, theme::ACCENT);
+                p.circle_filled(c, 12.0, theme::accent());
             } else {
-                p.circle_filled(c, 12.0, theme::FIELD);
-                p.circle_stroke(c, 11.0, Stroke::new(1.5, theme::ACCENT));
+                p.circle_filled(c, 12.0, theme::field());
+                p.circle_stroke(c, 11.0, Stroke::new(1.5, theme::accent()));
             }
             icons::paint(
                 &p,
                 Rect::from_center_size(c, Vec2::splat(14.0)),
                 Icon::Plus,
-                if over { theme::ON_ACCENT } else { theme::ACCENT },
+                if over { theme::on_accent() } else { theme::accent() },
             );
             resp.dnd_release_payload::<Drag>().is_some()
         }
         Some((false, why)) => {
             line(&p, rect.left(), rect.right(), color.gamma_multiply(0.3));
             if resp.contains_pointer() && !why.is_empty() {
-                p.circle(c, 11.0, theme::PROBLEM_FILL, Stroke::new(1.5, theme::PROBLEM));
-                p.rect_filled(Rect::from_center_size(c, vec2(12.0, 3.0)), 1.0, theme::PROBLEM);
+                p.circle(c, 11.0, theme::problem_fill(), Stroke::new(1.5, theme::problem()));
+                p.rect_filled(Rect::from_center_size(c, vec2(12.0, 3.0)), 1.0, theme::problem());
                 egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), resp.id, egui::PopupAnchor::Pointer)
                     .show(|ui| ui.label(format!("{why} Nothing changes if you let go here.")));
             }
@@ -673,8 +669,8 @@ impl Row {
 fn layer_rows(p: &egui::Painter, body: Rect, rows: &[Row], hovered: Option<usize>, open: Option<usize>) {
     for (k, row) in rows.iter().enumerate() {
         let r = Rect::from_min_size(pos2(body.left(), body.top() + 37.0 * k as f32), vec2(body.width(), 30.0));
-        let fill = if hovered == Some(k) { theme::RAISED_HOVER } else { theme::HOVER };
-        let stroke = if open == Some(k) { Stroke::new(1.5, theme::ACCENT) } else { Stroke::NONE };
+        let fill = if hovered == Some(k) { theme::raised_hover() } else { theme::hover() };
+        let stroke = if open == Some(k) { Stroke::new(1.5, theme::accent()) } else { Stroke::NONE };
         p.rect(r, 8.0, fill, stroke, StrokeKind::Inside);
         p.rect_filled(
             Rect::from_center_size(pos2(r.left() + 15.0, r.center().y), Vec2::splat(10.0)),
@@ -682,9 +678,9 @@ fn layer_rows(p: &egui::Painter, body: Rect, rows: &[Row], hovered: Option<usize
             layer_color(k),
         );
         let at = pos2(r.left() + 28.0, r.center().y);
-        let name = theme::text_max(p, at, Align2::LEFT_CENTER, &row.name, 13.5, 600.0, theme::TEXT, 80.0);
+        let name = theme::text_max(p, at, Align2::LEFT_CENTER, &row.name, 13.5, 600.0, theme::text1(), 80.0);
         let at = pos2(r.right() - 10.0, r.center().y);
-        let end = theme::text(p, at, Align2::RIGHT_CENTER, &row.keys, 12.0, 400.0, theme::TEXT2).left();
+        let end = theme::text(p, at, Align2::RIGHT_CENTER, &row.keys, 12.0, 400.0, theme::text2()).left();
         let max = end - name.right() - 16.0;
         theme::text_max(
             p,
@@ -693,7 +689,7 @@ fn layer_rows(p: &egui::Painter, body: Rect, rows: &[Row], hovered: Option<usize
             &row.plays,
             12.0,
             400.0,
-            theme::TEXT3,
+            theme::text3(),
             max,
         );
     }
@@ -706,8 +702,8 @@ fn block(ui: &mut Ui, slot: &mut Slot, size: Vec2, h: f32, i: usize, n: usize, c
     let resp = ui.interact(rect, ui.scope_id().with(("block", &slot.id)), Sense::click());
     let is_sel = cx.selected.as_deref() == Some(slot.id.as_str()) && cx.layer.is_none();
     let p = ui.painter().clone();
-    let stroke = if is_sel { Stroke::new(2.0, theme::ACCENT) } else { Stroke::new(1.0, theme::CARD) };
-    p.rect(rect, 12.0, theme::CARD, stroke, StrokeKind::Inside);
+    let stroke = if is_sel { Stroke::new(2.0, theme::accent()) } else { Stroke::new(1.0, theme::card()) };
+    p.rect(rect, 12.0, theme::card(), stroke, StrokeKind::Inside);
     let (name, sig) = label(slot);
     let fade = if slot.bypass { 0.45 } else { 1.0 };
     let head = Rect::from_min_size(rect.min + vec2(12.0, 11.0), vec2(size.x - 22.0, 22.0));
@@ -727,7 +723,7 @@ fn block(ui: &mut Ui, slot: &mut Slot, size: Vec2, h: f32, i: usize, n: usize, c
         &name,
         13.5,
         600.0,
-        theme::TEXT.gamma_multiply(fade),
+        theme::text1().gamma_multiply(fade),
         head.width() - 30.0 - switch_w,
     );
     let body = Rect::from_min_max(
@@ -757,7 +753,7 @@ fn block(ui: &mut Ui, slot: &mut Slot, size: Vec2, h: f32, i: usize, n: usize, c
                     "Not installed here",
                     12.5,
                     400.0,
-                    theme::PROBLEM,
+                    theme::problem(),
                     body.width(),
                 );
             }
@@ -794,7 +790,7 @@ fn block(ui: &mut Ui, slot: &mut Slot, size: Vec2, h: f32, i: usize, n: usize, c
                 1 => "1 device".to_string(),
                 k => format!("{k} devices"),
             };
-            theme::text(&p, body.left_top(), Align2::LEFT_TOP, &count, 12.5, 400.0, theme::TEXT3);
+            theme::text(&p, body.left_top(), Align2::LEFT_TOP, &count, 12.5, 400.0, theme::text3());
             let mut x = body.left();
             for s in chain.iter().take(6) {
                 let (_, sig) = label(s);
@@ -804,7 +800,7 @@ fn block(ui: &mut Ui, slot: &mut Slot, size: Vec2, h: f32, i: usize, n: usize, c
             }
         }
         SlotKind::Preset { preset } => {
-            theme::text(&p, body.left_top(), Align2::LEFT_TOP, "Patch inside this one", 12.5, 400.0, theme::TEXT3);
+            theme::text(&p, body.left_top(), Align2::LEFT_TOP, "Patch inside this one", 12.5, 400.0, theme::text3());
             let at =
                 Rect::from_min_size(pos2(body.left() - 8.0, body.bottom() - 30.0), vec2(body.width() + 16.0, 30.0));
             let preset = preset.clone();
@@ -871,17 +867,17 @@ fn drops(ui: &mut Ui, slot: &mut Slot, rect: Rect, cx: &mut Ctx) {
         (_, Lands::Same) => zones.push((inner, Zone::Replace, format!("Replace {name}"))),
     }
     let p = ui.painter().clone();
-    p.rect_filled(rect, 12.0, theme::CARD.gamma_multiply(0.75));
+    p.rect_filled(rect, 12.0, theme::card().gamma_multiply(0.75));
     let mut dropped = None;
     for (j, (r, zone, text)) in zones.iter().enumerate() {
         let z = ui.interact(*r, ui.scope_id().with(("zone", &slot.id, j)), Sense::hover());
         let over = z.dnd_hover_payload::<Drag>().is_some();
         if over {
-            p.rect(*r, 9.0, theme::ACCENT_FILL, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            p.rect(*r, 9.0, theme::accent_fill(), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
         } else {
-            widgets::dashed(&p, r.shrink(0.75), 9.0, theme::DASH);
+            widgets::dashed(&p, r.shrink(0.75), 9.0, theme::dash());
         }
-        let color = if over { theme::ACCENT_TEXT } else { theme::TEXT2 };
+        let color = if over { theme::accent_text() } else { theme::text2() };
         theme::text_max(&p, r.center(), Align2::CENTER_CENTER, text, 12.5, 600.0, color, r.width() - 12.0);
         if z.dnd_release_payload::<Drag>().is_some() {
             dropped = Some(*zone);
@@ -971,7 +967,7 @@ fn knob_cell(
     });
     let picked = cx.turns(cx.pick, dev, info.id) || on_element;
     let chip = if small { None } else { cx.chip(dev, info.id).map(String::from) };
-    let name_color = if lit { theme::ACCENT_TEXT } else { theme::TEXT3 };
+    let name_color = if lit { theme::accent_text() } else { theme::text3() };
     let size = match (matches!(info.unit, Unit::Choice) && !info.choices.is_empty(), small) {
         (true, _) => vec2(124.0, 88.0),
         (false, true) => vec2(60.0, 76.0),
@@ -1004,7 +1000,7 @@ fn knob_cell(
             ui.horizontal(|ui| {
                 let g = theme::galley(ui.painter(), chip, 11.0, 650.0, 80.0);
                 ui.add_space(((ui.available_width().min(r.rect.width()) - g.size().x - 12.0) / 2.0).max(0.0));
-                widgets::chip(ui, chip, theme::ACCENT_FILL, theme::ACCENT_TEXT);
+                widgets::chip(ui, chip, theme::accent_fill(), theme::accent_text());
             });
             ui.add_space(6.0);
         } else if !small {
@@ -1016,13 +1012,13 @@ fn knob_cell(
     let p = ui.painter();
     if cx.pick.is_some() || cx.map.is_some() {
         if picked {
-            p.set(bg, Shape::rect_filled(cell, 10.0, theme::ACCENT_FILL));
-            p.rect_stroke(cell, 10.0, Stroke::new(1.5, theme::ACCENT_EDGE), StrokeKind::Inside);
+            p.set(bg, Shape::rect_filled(cell, 10.0, theme::accent_fill()));
+            p.rect_stroke(cell, 10.0, Stroke::new(1.5, theme::accent_edge()), StrokeKind::Inside);
         } else {
-            widgets::dashed(p, cell.shrink(0.75), 10.0, theme::DASH_STRONG);
+            widgets::dashed(p, cell.shrink(0.75), 10.0, theme::dash_strong());
         }
         if r.hovered() {
-            p.rect_stroke(cell, 10.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+            p.rect_stroke(cell, 10.0, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
         }
         let control = cx.pick.and_then(|c| cx.controls.get(c)).map(|c| c.name.clone()).unwrap_or_default();
         let tip = match (&cx.map, picked) {
@@ -1037,8 +1033,8 @@ fn knob_cell(
         return;
     }
     if lit {
-        p.set(bg, Shape::rect_filled(cell, 10.0, theme::ACCENT_FILL));
-        p.rect_stroke(cell, 10.0, Stroke::new(1.5, theme::ACCENT_EDGE), StrokeKind::Inside);
+        p.set(bg, Shape::rect_filled(cell, 10.0, theme::accent_fill()));
+        p.rect_stroke(cell, 10.0, Stroke::new(1.5, theme::accent_edge()), StrokeKind::Inside);
     }
     r.context_menu(|ui| knob_menu(ui, params, info, dev, dev_name, cx));
 }
@@ -1076,8 +1072,8 @@ fn knob_menu(
                 pos2(r.rect.right() - 10.0 - g.size().x - 12.0, r.rect.center().y - 9.0),
                 vec2(g.size().x + 12.0, 18.0),
             );
-            ui.painter().rect_filled(chip, 6.0, theme::ACCENT_FILL);
-            ui.painter().galley(chip.center() - g.size() / 2.0, g, theme::ACCENT_TEXT);
+            ui.painter().rect_filled(chip, 6.0, theme::accent_fill());
+            ui.painter().galley(chip.center() - g.size() / 2.0, g, theme::accent_text());
         }
         if r.clicked() {
             cx.out.to_control = Some((Some(k), target.clone(), info.name.into()));
@@ -1094,10 +1090,10 @@ fn knob_menu(
 
 /// An inset for a nested chain; wells alternate ground and panel as they nest.
 fn well<R>(ui: &mut Ui, depth: usize, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let fill = if depth % 2 == 1 { theme::GROUND } else { theme::PANEL };
+    let fill = if depth % 2 == 1 { theme::ground() } else { theme::panel() };
     Frame::new()
         .fill(fill)
-        .stroke(Stroke::new(1.0, theme::EDGE))
+        .stroke(Stroke::new(1.0, theme::edge()))
         .corner_radius(12)
         .inner_margin(Margin { left: 14, right: 14, top: 12, bottom: 12 })
         .show(ui, |ui| {
@@ -1114,9 +1110,9 @@ fn remove_button(ui: &mut Ui) -> Response {
     let p = ui.painter();
     let hot = resp.hovered();
     if hot {
-        p.rect_filled(rect, 8.0, theme::GHOST_HOVER);
+        p.rect_filled(rect, 8.0, theme::ghost_hover());
     }
-    let fg = if hot { theme::TEXT } else { theme::TEXT2 };
+    let fg = if hot { theme::text1() } else { theme::text2() };
     icons::paint(
         p,
         Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 8.0), Vec2::splat(16.0)),
@@ -1162,14 +1158,14 @@ fn panel(
                 cx.out.op = Some((id.clone(), Op::Remove));
             }
             ui.add_enabled_ui(near.1.is_some(), |ui| {
-                if widgets::icon_button_sized(ui, Icon::Right, "Next device", 32.0, theme::TEXT2).clicked()
+                if widgets::icon_button_sized(ui, Icon::Right, "Next device", 32.0, theme::text2()).clicked()
                     && let Some(n) = &near.1
                 {
                     cx.select(n);
                 }
             });
             ui.add_enabled_ui(near.0.is_some(), |ui| {
-                if widgets::icon_button_sized(ui, Icon::Left, "Previous device", 32.0, theme::TEXT2).clicked()
+                if widgets::icon_button_sized(ui, Icon::Left, "Previous device", 32.0, theme::text2()).clicked()
                     && let Some(n) = &near.0
                 {
                     cx.select(n);
@@ -1190,7 +1186,8 @@ fn panel(
         SlotKind::Device { plugin, params, .. } => {
             let Some(info) = backline_devices::info(plugin) else {
                 ui.label(
-                    theme::t(format!("{plugin} isn't installed on this computer."), 14.0, 400.0).color(theme::PROBLEM),
+                    theme::t(format!("{plugin} isn't installed on this computer."), 14.0, 400.0)
+                        .color(theme::problem()),
                 );
                 return;
             };
@@ -1302,7 +1299,8 @@ fn nested(
                 if k > 0 {
                     widgets::label(ui, "›");
                 }
-                let r = ui.add(egui::Label::new(theme::t(name, 12.5, 500.0).color(theme::TEXT2)).sense(Sense::click()));
+                let r =
+                    ui.add(egui::Label::new(theme::t(name, 12.5, 500.0).color(theme::text2())).sense(Sense::click()));
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                     cx.select(id);
                 }
@@ -1316,7 +1314,7 @@ fn nested(
     let before = if i == 0 { ends.taps.0.clone() } else { chain.get(i - 1).map(|s| s.id.clone()).unwrap_or_default() };
     if let Some(slot) = chain.get_mut(i) {
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(line, 0.0, theme::EDGE);
+        ui.painter().rect_filled(line, 0.0, theme::edge());
         ui.add_space(10.0);
         let rest = if slot.id == *next { rest.get(1..).unwrap_or_default() } else { rest };
         panel(ui, slot, rest, cx, depth, near, &before, crumbs);
@@ -1328,11 +1326,11 @@ fn nested(
 fn layer_row(ui: &mut Ui, l: &mut Layer, k: usize, open: bool, selected: bool, out: &mut Out) -> Option<bool> {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
     let p = ui.painter();
-    let fill = if resp.hovered() { theme::RAISED_HOVER } else { theme::CARD };
+    let fill = if resp.hovered() { theme::raised_hover() } else { theme::card() };
     let stroke = if selected {
-        Stroke::new(2.0, theme::ACCENT)
+        Stroke::new(2.0, theme::accent())
     } else if open {
-        Stroke::new(1.0, theme::FIELD_HOVER)
+        Stroke::new(1.0, theme::field_hover())
     } else {
         Stroke::NONE
     };
@@ -1344,7 +1342,7 @@ fn layer_row(ui: &mut Ui, l: &mut Layer, k: usize, open: bool, selected: bool, o
     let ui = &mut child;
     ui.spacing_mut().item_spacing.x = 10.0;
     let (r, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
-    icons::paint(ui.painter(), r, if open { Icon::Down } else { Icon::Right }, theme::TEXT3);
+    icons::paint(ui.painter(), r, if open { Icon::Down } else { Icon::Right }, theme::text3());
     let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
     ui.painter().rect_filled(r, 3.0, layer_color(k));
     out.changed |= widgets::inline_field(ui, &mut l.name, 140.0).changed();
@@ -1363,9 +1361,9 @@ fn layer_row(ui: &mut Ui, l: &mut Layer, k: usize, open: bool, selected: bool, o
         out.changed = true;
     }
     let db = if l.volume_db < -0.5 { format!("−{:.0} dB", -l.volume_db) } else { format!("{:.0} dB", l.volume_db) };
-    ui.label(theme::t(db, 12.5, 400.0).color(theme::TEXT3));
+    ui.label(theme::t(db, 12.5, 400.0).color(theme::text3()));
     let (icon, tip) = if l.mute { (Icon::Mute, "Muted: click to hear it") } else { (Icon::Speaker, "Mute this layer") };
-    let color = if l.mute { theme::PROBLEM } else { theme::TEXT3 };
+    let color = if l.mute { theme::problem() } else { theme::text3() };
     if widgets::icon_button_sized(ui, icon, tip, 28.0, color).clicked() {
         l.mute = !l.mute;
         out.changed = true;

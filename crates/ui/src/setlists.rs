@@ -93,9 +93,9 @@ fn list(ui: &mut Ui, app: &mut App, v: &mut View, names: &[String]) {
                 ui.allocate_exact_size(vec2(ui.available_width(), if live { 82.0 } else { 62.0 }), Sense::click());
             let p = ui.painter();
             if on {
-                p.rect(rect, 12.0, theme::CARD, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+                p.rect(rect, 12.0, theme::card(), Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
             } else if resp.hovered() {
-                p.rect_filled(rect, 12.0, theme::GHOST_HOVER);
+                p.rect_filled(rect, 12.0, theme::ghost_hover());
             }
             let x = rect.left() + 14.0;
             let weight = if on { 650.0 } else { 600.0 };
@@ -106,7 +106,7 @@ fn list(ui: &mut Ui, app: &mut App, v: &mut View, names: &[String]) {
                 n,
                 15.0,
                 weight,
-                theme::TEXT,
+                theme::text1(),
                 rect.width() - 28.0,
             );
             let sub = summary(songs.len(), length(app, &songs));
@@ -117,14 +117,14 @@ fn list(ui: &mut Ui, app: &mut App, v: &mut View, names: &[String]) {
                 &sub,
                 12.5,
                 400.0,
-                if on { theme::TEXT2 } else { theme::TEXT3 },
+                if on { theme::text2() } else { theme::text3() },
             );
             if live {
                 icons::paint(
                     p,
                     Rect::from_min_size(pos2(x, rect.top() + 55.0), Vec2::splat(13.0)),
                     Icon::Star,
-                    theme::ACCENT,
+                    theme::accent(),
                 );
                 theme::text(
                     p,
@@ -133,7 +133,7 @@ fn list(ui: &mut Ui, app: &mut App, v: &mut View, names: &[String]) {
                     "Used when you go live",
                     12.0,
                     400.0,
-                    theme::ACCENT_TEXT,
+                    theme::accent_text(),
                 );
             }
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -180,7 +180,7 @@ fn header(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
                 app.commit("Pick setlist");
                 app.step_song(0);
             }
-            ui.label(theme::t("Use when going live", 13.5, 400.0).color(theme::TEXT2));
+            ui.label(theme::t("Use when going live", 13.5, 400.0).color(theme::text2()));
         });
     });
 }
@@ -216,7 +216,7 @@ fn rows(ui: &mut Ui, app: &mut App, name: &str) {
     let (head, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let c = columns(head);
     for (x, text) in [(c[2], "Song"), (c[3], "Starts with"), (c[4], "Tempo"), (c[5], "Length")] {
-        theme::text(ui.painter(), pos2(x, head.center().y), Align2::LEFT_CENTER, text, 12.0, 400.0, theme::TEXT3);
+        theme::text(ui.painter(), pos2(x, head.center().y), Align2::LEFT_CENTER, text, 12.0, 400.0, theme::text3());
     }
     let payload = egui::DragAndDrop::payload::<Drag>(ui.ctx()).filter(|d| matches!(**d, Drag::Row(_) | Drag::Song(_)));
     let pointer = ui.ctx().pointer_hover_pos();
@@ -230,7 +230,7 @@ fn rows(ui: &mut Ui, app: &mut App, name: &str) {
         rects.push(rect);
         let c = columns(rect);
         let p = ui.painter().clone();
-        p.rect_filled(rect, 10.0, theme::CARD);
+        p.rect_filled(rect, 10.0, theme::card());
         let y = rect.center().y;
         let grip = Rect::from_min_max(pos2(c[0], rect.top()), pos2(c[0] + 28.0, rect.bottom()));
         widgets::region(ui, grip, |ui| {
@@ -240,14 +240,14 @@ fn rows(ui: &mut Ui, app: &mut App, name: &str) {
                     ui.painter(),
                     Rect::from_center_size(r.center(), Vec2::splat(16.0)),
                     Icon::Grip,
-                    theme::FAINT,
+                    theme::faint(),
                 );
             })
             .response
             .on_hover_cursor(egui::CursorIcon::Grab)
             .on_hover_text("Drag to reorder");
         });
-        theme::text(&p, pos2(c[1] + 14.0, y), Align2::CENTER_CENTER, &(i + 1).to_string(), 14.0, 400.0, theme::TEXT3);
+        theme::text(&p, pos2(c[1] + 14.0, y), Align2::CENTER_CENTER, &(i + 1).to_string(), 14.0, 400.0, theme::text3());
         let song = app.project.songs.get(s);
         let title_w = c[3] - c[2] - 12.0;
         let problem = crate::song_problem(app, s);
@@ -258,7 +258,7 @@ fn rows(ui: &mut Ui, app: &mut App, name: &str) {
             s,
             15.0,
             600.0,
-            theme::TEXT,
+            theme::text1(),
             title_w - if problem.is_some() { 110.0 } else { 0.0 },
         );
         let title = ui.interact(t, egui::Id::unique(("setlist_title", name, i)), Sense::click());
@@ -267,11 +267,11 @@ fn rows(ui: &mut Ui, app: &mut App, name: &str) {
         }
         if let Some(problem) = problem {
             let x = t.right() + 10.0;
-            icons::paint(&p, Rect::from_min_size(pos2(x, y - 7.0), Vec2::splat(14.0)), Icon::Alert, theme::PROBLEM);
-            theme::text(&p, pos2(x + 19.0, y), Align2::LEFT_CENTER, problem, 12.5, 400.0, theme::PROBLEM);
+            icons::paint(&p, Rect::from_min_size(pos2(x, y - 7.0), Vec2::splat(14.0)), Icon::Alert, theme::problem());
+            theme::text(&p, pos2(x + 19.0, y), Align2::LEFT_CENTER, problem, 12.5, 400.0, theme::problem());
         }
         if let Some(first) = song.and_then(songs::first_patch) {
-            let sig = theme::INSTRUMENT;
+            let sig = theme::instrument();
             let g = theme::galley(&p, &first, 12.5, 600.0, 132.0 - 34.0);
             let chip = Rect::from_min_size(pos2(c[3], y - 13.0), vec2(g.size().x + 34.0, 26.0));
             p.rect_filled(chip, 6.0, sig.tile);
@@ -291,15 +291,21 @@ fn rows(ui: &mut Ui, app: &mut App, name: &str) {
                 &format!("{:.0} bpm", t.bpm_at(0.0)),
                 13.5,
                 400.0,
-                theme::TEXT2,
+                theme::text2(),
             );
         }
         let len = songs::seconds(app, s).map(widgets::clock).unwrap_or_default();
-        theme::text(&p, pos2(c[5], y), Align2::LEFT_CENTER, &len, 13.5, 400.0, theme::TEXT2);
+        theme::text(&p, pos2(c[5], y), Align2::LEFT_CENTER, &len, 13.5, 400.0, theme::text2());
         let x = Rect::from_min_size(pos2(c[6], y - 15.0), Vec2::splat(30.0));
         widgets::region(ui, x, |ui| {
-            if widgets::icon_button_sized(ui, Icon::Close, &format!("Take {s} out of the setlist"), 30.0, theme::TEXT3)
-                .clicked()
+            if widgets::icon_button_sized(
+                ui,
+                Icon::Close,
+                &format!("Take {s} out of the setlist"),
+                30.0,
+                theme::text3(),
+            )
+            .clicked()
             {
                 remove = Some(i);
             }
@@ -317,9 +323,9 @@ fn rows(ui: &mut Ui, app: &mut App, name: &str) {
             p.rect_filled(
                 Rect::from_min_max(pos2(area.left(), y - 1.0), pos2(area.right(), y + 1.0)),
                 1.0,
-                theme::ACCENT,
+                theme::accent(),
             );
-            p.circle(pos2(area.left(), y), 5.0, theme::PANEL, Stroke::new(2.0, theme::ACCENT));
+            p.circle(pos2(area.left(), y), 5.0, theme::panel(), Stroke::new(2.0, theme::accent()));
             if released {
                 moved = Some(((**d).clone(), at));
             }

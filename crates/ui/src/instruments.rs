@@ -400,7 +400,7 @@ fn strip(ui: &mut Ui, app: &mut App, v: &mut View) {
                     (None, None) => area.left() + 2.0,
                 };
                 let bar = Rect::from_center_size(pos2(x, area.center().y), vec2(3.0, TILE.y));
-                ui.painter().rect_filled(bar, 1.5, theme::ACCENT);
+                ui.painter().rect_filled(bar, 1.5, theme::accent());
                 if zone.dnd_release_payload::<Drag>().is_some() {
                     act = match (&moving, &adding) {
                         (Some(n), _) => Some(Act::Move(n.clone(), at)),
@@ -432,7 +432,7 @@ fn strip(ui: &mut Ui, app: &mut App, v: &mut View) {
             egui::epaint::Shadow { offset: [0, 16], blur: 36, spread: 0, color: Color32::from_black_alpha(150) }
                 .as_shape(rect, 12.0),
         );
-        paint_tile(&p, rect, app, name, true, theme::PANEL);
+        paint_tile(&p, rect, app, name, true, theme::panel());
     }
     match act {
         Some(Act::Select(n)) => select(app, v, &n),
@@ -481,12 +481,12 @@ fn new_button(ui: &mut Ui, takes: bool) -> egui::Response {
     let over = takes && resp.contains_pointer();
     let hot = resp.hovered() || over;
     if over {
-        p.rect_filled(rect, 12.0, theme::ACCENT.gamma_multiply(0.08));
+        p.rect_filled(rect, 12.0, theme::accent().gamma_multiply(0.08));
     } else if hot {
-        p.rect_filled(rect, 12.0, theme::GHOST_HOVER);
+        p.rect_filled(rect, 12.0, theme::ghost_hover());
     }
-    widgets::dashed(p, rect.shrink(0.75), 12.0, if over { theme::ACCENT } else { theme::DASH });
-    let color = if hot { theme::TEXT2 } else { theme::TEXT3 };
+    widgets::dashed(p, rect.shrink(0.75), 12.0, if over { theme::accent() } else { theme::dash() });
+    let color = if hot { theme::text2() } else { theme::text3() };
     icons::paint(p, Rect::from_center_size(rect.center() - vec2(0.0, 10.0), Vec2::splat(18.0)), Icon::Plus, color);
     theme::text(p, rect.center() + vec2(0.0, 12.0), Align2::CENTER_CENTER, "New patch", 12.5, 400.0, color);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "New patch"));
@@ -497,11 +497,11 @@ fn new_button(ui: &mut Ui, takes: bool) -> egui::Response {
 fn paint_tile(p: &egui::Painter, rect: Rect, app: &App, name: &str, selected: bool, fill: Color32) {
     let bad = problem(app, name).is_some();
     let stroke = if selected {
-        Stroke::new(2.0, theme::ACCENT)
+        Stroke::new(2.0, theme::accent())
     } else if bad {
-        Stroke::new(1.0, theme::PROBLEM_EDGE)
+        Stroke::new(1.0, theme::problem_edge())
     } else {
-        Stroke::new(1.0, theme::EDGE)
+        Stroke::new(1.0, theme::edge())
     };
     p.rect(rect, 12.0, fill, stroke, StrokeKind::Inside);
     let (icon, sig) = chain::patch_look(&app.project, name);
@@ -510,7 +510,7 @@ fn paint_tile(p: &egui::Painter, rect: Rect, app: &App, name: &str, selected: bo
     let renaming = p.ctx().data(|d| d.get_temp::<(String, String, bool)>(rename_id())).is_some_and(|r| r.0 == name);
     if !renaming {
         let at = pos2(t.right() + 8.0, t.center().y);
-        theme::text_max(p, at, Align2::LEFT_CENTER, name, 14.0, 600.0, theme::TEXT, rect.right() - at.x - 30.0);
+        theme::text_max(p, at, Align2::LEFT_CENTER, name, 14.0, 600.0, theme::text1(), rect.right() - at.x - 30.0);
     }
 }
 
@@ -528,7 +528,7 @@ fn start_rename(ctx: &egui::Context, name: &str) {
 fn tile(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, lifted: bool, act: &mut Option<Act>) -> Rect {
     let (rect, resp) = ui.allocate_exact_size(TILE, Sense::click_and_drag());
     if lifted {
-        widgets::dashed(ui.painter(), rect.shrink(0.75), 12.0, theme::DASH);
+        widgets::dashed(ui.painter(), rect.shrink(0.75), 12.0, theme::dash());
         return rect;
     }
     let selected = app.ui.preset.as_deref() == Some(name);
@@ -537,7 +537,7 @@ fn tile(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, lifted: bool, act:
         resp.scroll_to_me(None);
         v.shown_tile = Some(name.to_string());
     }
-    let fill = if resp.hovered() && !selected { theme::NAV_HOVER } else { theme::PANEL };
+    let fill = if resp.hovered() && !selected { theme::nav_hover() } else { theme::panel() };
     paint_tile(ui.painter(), rect, app, name, selected, fill);
     let sig = chain::patch_look(&app.project, name).1;
     let level = v.meters.tile(name, app.engine.meter(&preset_key(name)));
@@ -546,7 +546,7 @@ fn tile(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, lifted: bool, act:
         ui.painter(),
         line,
         level,
-        if sig.color == theme::MIDI.color { sig.color } else { theme::AUDIO.color },
+        if sig.color == theme::midi().color { sig.color } else { theme::audio().color },
     );
     let name_rect = Rect::from_min_max(rect.min + vec2(40.0, 6.0), pos2(rect.right() - 30.0, rect.top() + 36.0));
     if rename_field(ui, app, name, name_rect) {
@@ -602,9 +602,9 @@ fn tile(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, lifted: bool, act:
     let mut changed = false;
     widgets::region(ui, mute, |ui| {
         let (icon, tip, color) = if preset.mute {
-            (Icon::Mute, format!("{name} is muted: click to hear it"), theme::PROBLEM)
+            (Icon::Mute, format!("{name} is muted: click to hear it"), theme::problem())
         } else {
-            (Icon::Speaker, format!("Mute {name}"), theme::TEXT3)
+            (Icon::Speaker, format!("Mute {name}"), theme::text3())
         };
         if widgets::icon_button_sized(ui, icon, &tip, 26.0, color).clicked() {
             preset.mute = !preset.mute;
@@ -621,7 +621,7 @@ fn tile(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, lifted: bool, act:
             p,
             Rect::from_min_size(pos2(low.left(), low.center().y - 7.0), Vec2::splat(14.0)),
             Icon::Alert,
-            theme::PROBLEM,
+            theme::problem(),
         );
         theme::text_max(
             p,
@@ -630,7 +630,7 @@ fn tile(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, lifted: bool, act:
             &why,
             12.5,
             400.0,
-            theme::PROBLEM,
+            theme::problem(),
             low.width() - 20.0,
         );
     } else {
@@ -659,7 +659,7 @@ fn tile(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, lifted: bool, act:
             &db,
             12.0,
             400.0,
-            theme::TEXT3,
+            theme::text3(),
         );
     }
     if changed {
@@ -680,19 +680,19 @@ fn rename_field(ui: &mut Ui, app: &mut App, name: &str, rect: Rect) -> bool {
     let taken = new != of && app.project.presets.contains_key(&new);
     let bad = taken || !backline_model::valid_name(&new);
     let field = TextEdit::singleline(&mut buf)
-        .frame(egui::Frame::new().fill(theme::FIELD).corner_radius(6).inner_margin(Margin::symmetric(5, 3)))
+        .frame(egui::Frame::new().fill(theme::field()).corner_radius(6).inner_margin(Margin::symmetric(5, 3)))
         .font(theme::semibold(14.0))
         .desired_width(rect.width() - 12.0);
     let r = widgets::region(ui, Rect::from_min_size(rect.min + vec2(-4.0, 4.0), vec2(rect.width(), 24.0)), |ui| {
         ui.add(field)
     });
     let p = ui.painter();
-    let line = if bad { theme::PROBLEM } else { theme::ACCENT };
+    let line = if bad { theme::problem() } else { theme::accent() };
     p.rect_stroke(r.rect, 6.0, Stroke::new(1.0, line), StrokeKind::Inside);
     if taken {
         r.clone().on_hover_text(format!("{new} is taken"));
         egui::Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), r.id, egui::PopupAnchor::ParentRect(r.rect))
-            .show(|ui| ui.label(theme::t(format!("{new} is taken"), 12.5, 400.0).color(theme::PROBLEM_TEXT)));
+            .show(|ui| ui.label(theme::t(format!("{new} is taken"), 12.5, 400.0).color(theme::problem_text())));
     }
     if !started {
         r.request_focus();
@@ -739,14 +739,14 @@ fn delete_dialog(ctx: &egui::Context, app: &mut App, v: &mut View) {
         ui.spacing_mut().item_spacing.y = 10.0;
         ui.label(theme::t(format!("Delete {name}?"), 16.0, 650.0));
         if songs.is_empty() {
-            ui.label(theme::t("No song uses it.", 13.5, 400.0).color(theme::TEXT2));
+            ui.label(theme::t("No song uses it.", 13.5, 400.0).color(theme::text2()));
         } else {
             let text = format!(
                 "{} {} it. They'll start with no sound until you pick another patch for them.",
                 crate::list_names(&songs),
                 if songs.len() == 1 { "uses" } else { "use" }
             );
-            ui.add(egui::Label::new(theme::t(text, 13.5, 400.0).color(theme::TEXT2)).wrap());
+            ui.add(egui::Label::new(theme::t(text, 13.5, 400.0).color(theme::text2())).wrap());
             widgets::label(
                 ui,
                 if songs.len() == 1 { "In that song, use instead" } else { "In those songs, use instead" },
@@ -830,8 +830,8 @@ fn editor(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
             ui.spacing_mut().item_spacing.y = 10.0;
             if let Some(e) = app.engine.errors().get(&preset_key(name)) {
                 ui.horizontal(|ui| {
-                    widgets::tile(ui, Icon::Alert, theme::PROBLEM_FILL, theme::PROBLEM_TEXT, 22.0);
-                    ui.label(theme::t(widgets::sentence(e), 13.0, 400.0).color(theme::PROBLEM_TEXT));
+                    widgets::tile(ui, Icon::Alert, theme::problem_fill(), theme::problem_text(), 22.0);
+                    ui.label(theme::t(widgets::sentence(e), 13.0, 400.0).color(theme::problem_text()));
                 });
             }
             let drag = egui::DragAndDrop::payload::<Drag>(ui.ctx());
@@ -1060,7 +1060,7 @@ fn ranges(ui: &mut Ui, app: &mut App, name: &str, keys: Rect) -> Option<([u8; 2]
         for (k, e) in ends.iter().enumerate() {
             let hot = if k == 0 { lo_r.hovered() || lo_r.dragged() } else { hi_r.hovered() || hi_r.dragged() };
             let size = if hot { vec2(6.0, 18.0) } else { vec2(4.0, 12.0) };
-            p.rect_filled(Rect::from_center_size(e.center(), size), 2.0, if hot { theme::TEXT } else { color });
+            p.rect_filled(Rect::from_center_size(e.center(), size), 2.0, if hot { theme::text1() } else { color });
         }
         // An end past the drawn keys.
         for (cut, x, icon) in [(lo < LOW, bar.left() - 9.0, Icon::Left), (hi > high, bar.right() + 9.0, Icon::Right)] {
@@ -1075,7 +1075,7 @@ fn ranges(ui: &mut Ui, app: &mut App, name: &str, keys: Rect) -> Option<([u8; 2]
             &l.name,
             12.0,
             650.0,
-            theme::TEXT,
+            theme::text1(),
             bar.width() - 32.0,
         );
         let range = format!("{} to {}", widgets::note_name(l.keys[0]), widgets::note_name(l.keys[1]));
@@ -1086,7 +1086,7 @@ fn ranges(ui: &mut Ui, app: &mut App, name: &str, keys: Rect) -> Option<([u8; 2]
             &range,
             11.5,
             400.0,
-            theme::TEXT2,
+            theme::text2(),
             bar.right() - label.right() - 24.0,
         );
         if let Some(t) = tip {
@@ -1098,8 +1098,8 @@ fn ranges(ui: &mut Ui, app: &mut App, name: &str, keys: Rect) -> Option<([u8; 2]
             };
             let chip = Rect::from_center_size(pos2(x, bar.top() - 14.0), g.size() + vec2(16.0, 8.0));
             let top = ui.ctx().layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("range_tip")));
-            top.rect(chip, 7.0, theme::MENU_HOVER, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
-            top.galley(chip.center() - g.size() / 2.0, g, theme::TEXT);
+            top.rect(chip, 7.0, theme::menu_hover(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
+            top.galley(chip.center() - g.size() / 2.0, g, theme::text1());
         }
     }
     if changed {
@@ -1138,7 +1138,7 @@ fn keyboard(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
     let keys = Rect::from_min_size(ui.cursor().min, vec2(width, 84.0));
     let lit_range = ranges(ui, app, name, keys);
     let color_of =
-        |n: u8| lit_range.filter(|(r, _)| (r[0]..=r[1]).contains(&n)).map_or(theme::INSTRUMENT.color, |(_, c)| c);
+        |n: u8| lit_range.filter(|(r, _)| (r[0]..=r[1]).contains(&n)).map_or(theme::instrument().color, |(_, c)| c);
     let mut lit: Vec<(u8, Color32)> = Vec::new();
     if let Some(([lo, hi], c)) = lit_range {
         lit.extend((lo..=hi).map(|n| (n, c.gamma_multiply(0.55))));
@@ -1193,13 +1193,13 @@ fn curve_tip(c: Curve) -> &'static str {
 fn curve_button(ui: &mut Ui, curve: &mut Curve) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, 8.0, if resp.hovered() { theme::RAISED_HOVER } else { theme::RAISED });
+    p.rect_filled(rect, 8.0, if resp.hovered() { theme::raised_hover() } else { theme::raised() });
     let r = rect.shrink(8.0);
     let pts: Vec<egui::Pos2> = (0..=16)
         .map(|i| i as f32 / 16.0)
         .map(|t| pos2(r.left() + t * r.width(), r.bottom() - curve.apply(t) * r.height()))
         .collect();
-    p.add(egui::Shape::line(pts, Stroke::new(1.75, theme::TEXT)));
+    p.add(egui::Shape::line(pts, Stroke::new(1.75, theme::text1())));
     let clicked = resp.on_hover_text(curve_tip(*curve)).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
     if clicked {
         let i = Curve::ALL.iter().position(|c| c == curve).unwrap_or(0);
@@ -1293,7 +1293,7 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                 let hot = v.hot == Some(ci) || v.pick == Some(ci);
                 let card = widgets::card()
                     .inner_margin(Margin::symmetric(14, 12))
-                    .stroke(Stroke::new(1.0, if hot { theme::ACCENT_EDGE } else { theme::CARD }))
+                    .stroke(Stroke::new(1.0, if hot { theme::accent_edge() } else { theme::card() }))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 12.0;
@@ -1308,7 +1308,7 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                                         ui.painter(),
                                         Rect::from_center_size(r.center(), Vec2::splat(14.0)),
                                         Icon::Grip,
-                                        theme::TEXT3,
+                                        theme::text3(),
                                     );
                                 },
                             );
@@ -1316,7 +1316,7 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                                 .on_hover_text("Drag onto a knob, fader or pad")
                                 .on_hover_cursor(egui::CursorIcon::Grab);
                             // Try it: turns the control as its surface element would.
-                            let dial = widgets::dial(ui, &mut at, 26.0, theme::ACCENT);
+                            let dial = widgets::dial(ui, &mut at, 26.0, theme::accent());
                             let label = format!("Try {}", c.name);
                             dial.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Slider, true, &label));
                             if dial.changed() {
@@ -1350,18 +1350,18 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 let (icon, tip) = if open { (Icon::Up, "Collapse") } else { (Icon::Down, "Expand") };
-                                if widgets::icon_button_sized(ui, icon, tip, 26.0, theme::TEXT3).clicked() {
+                                if widgets::icon_button_sized(ui, icon, tip, 26.0, theme::text3()).clicked() {
                                     open = !open;
                                 }
                                 if let Some(e) = &c.element {
-                                    widgets::chip(ui, e, theme::ACCENT_FILL, theme::ACCENT_TEXT)
+                                    widgets::chip(ui, e, theme::accent_fill(), theme::accent_text())
                                         .on_hover_text(format!("On {surface_name} {e}"));
                                 }
                                 ui.add_space(4.0);
                                 let w = ui.available_width();
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.add(
-                                        egui::Label::new(theme::t(&summary, 12.0, 400.0).color(theme::TEXT3))
+                                        egui::Label::new(theme::t(&summary, 12.0, 400.0).color(theme::text3()))
                                             .truncate(),
                                     );
                                     ui.set_max_width(w);
@@ -1390,7 +1390,7 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                                         let text = format!("{} to {}", info.format(t.min), info.format(t.max));
                                         ui.allocate_ui(vec2(62.0, 30.0), |ui| {
                                             ui.add(
-                                                egui::Label::new(theme::t(text, 12.0, 400.0).color(theme::TEXT3))
+                                                egui::Label::new(theme::t(text, 12.0, 400.0).color(theme::text3()))
                                                     .wrap(),
                                             );
                                         });
@@ -1403,7 +1403,7 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                                     Icon::Close,
                                     "Remove this setting",
                                     28.0,
-                                    theme::TEXT3,
+                                    theme::text3(),
                                 )
                                 .clicked()
                                 {
@@ -1419,7 +1419,7 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                             if v.pick == Some(ci) {
                                 ui.label(
                                     theme::t("Click a knob in the editor to add it", 13.0, 500.0)
-                                        .color(theme::ACCENT_TEXT),
+                                        .color(theme::accent_text()),
                                 );
                                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -1458,9 +1458,9 @@ fn controls(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) -> Rect {
                     let rect = card.response.rect;
                     let r = ui.interact(rect, ui.scope_id().with(("map_control", ci)), Sense::click());
                     if r.hovered() {
-                        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.5, theme::ACCENT), StrokeKind::Inside);
+                        ui.painter().rect_stroke(rect, 12.0, Stroke::new(1.5, theme::accent()), StrokeKind::Inside);
                     } else {
-                        widgets::dashed(ui.painter(), rect.shrink(0.75), 12.0, theme::DASH_STRONG);
+                        widgets::dashed(ui.painter(), rect.shrink(0.75), 12.0, theme::dash_strong());
                     }
                     let tip = format!("Put {} on {el}", c.name);
                     if r.on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
@@ -1496,8 +1496,8 @@ fn done_button(ui: &mut Ui) -> egui::Response {
     let g = theme::galley(ui.painter(), "Done", 13.5, 600.0, 100.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 60.0, 30.0), Sense::click());
     let p = ui.painter();
-    p.rect_filled(rect, 8.0, if resp.hovered() { theme::RAISED_HOVER } else { theme::RAISED });
-    p.galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
+    p.rect_filled(rect, 8.0, if resp.hovered() { theme::raised_hover() } else { theme::raised() });
+    p.galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, theme::text1());
     widgets::kbd(p, pos2(rect.right() - 8.0, rect.center().y), Align2::RIGHT_CENTER, "Esc");
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Done"));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -1506,7 +1506,7 @@ fn done_button(ui: &mut Ui) -> egui::Response {
 /// Settings not on screen, by name: a filterable list grouped by where each device sits. Up and
 /// down move, Enter adds. Returns the (device, param) picked.
 fn search(ui: &mut Ui, id: (&str, usize), all: &[Setting], c: &Control) -> Option<(String, String)> {
-    let resp = widgets::icon_button_sized(ui, Icon::Search, "Find a setting", 30.0, theme::TEXT2);
+    let resp = widgets::icon_button_sized(ui, Icon::Search, "Find a setting", 30.0, theme::text2());
     let text_id = egui::Id::unique(("setting_search", id.0, id.1));
     let mut out = None;
     egui::Popup::menu(&resp).width(320.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
@@ -1598,11 +1598,11 @@ fn surface(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
             let g = theme::galley(ui.painter(), &current, 13.5, 600.0, 200.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 64.0, 32.0), Sense::click());
             let painter = ui.painter();
-            let border = if resp.hovered() { theme::FIELD_HOVER } else { theme::LINE };
-            painter.rect(rect, 8.0, theme::FIELD, Stroke::new(1.0, border), StrokeKind::Inside);
-            painter.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
+            let border = if resp.hovered() { theme::field_hover() } else { theme::line() };
+            painter.rect(rect, 8.0, theme::field(), Stroke::new(1.0, border), StrokeKind::Inside);
+            painter.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::text1());
             let badge = Rect::from_center_size(pos2(rect.right() - 36.0, rect.center().y), vec2(18.0, 18.0));
-            painter.rect_filled(badge, 6.0, theme::ACCENT_FILL);
+            painter.rect_filled(badge, 6.0, theme::accent_fill());
             theme::text(
                 painter,
                 badge.center(),
@@ -1610,13 +1610,13 @@ fn surface(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
                 &placed.to_string(),
                 11.0,
                 650.0,
-                theme::ACCENT_TEXT,
+                theme::accent_text(),
             );
             icons::paint(
                 painter,
                 Rect::from_center_size(pos2(rect.right() - 14.0, rect.center().y), Vec2::splat(14.0)),
                 Icon::Down,
-                theme::TEXT3,
+                theme::text3(),
             );
             let resp = resp
                 .on_hover_text("The surface this patch puts its controls on")
@@ -1652,11 +1652,11 @@ fn surface(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
                     None => "Click a knob, fader or pad".to_string(),
                     Some(el) => format!("Click a control or a setting for {el}"),
                 };
-                ui.add(egui::Label::new(theme::t(text, 13.0, 500.0).color(theme::ACCENT_TEXT)).truncate());
+                ui.add(egui::Label::new(theme::t(text, 13.0, 500.0).color(theme::accent_text())).truncate());
             });
         });
         let Some(s) = app.project.surface(&current) else {
-            ui.label(theme::t(format!("There is no surface called {current}"), 13.0, 400.0).color(theme::PROBLEM));
+            ui.label(theme::t(format!("There is no surface called {current}"), 13.0, 400.0).color(theme::problem()));
             return;
         };
         let inst = app.engine.instance(&preset_key(name));
@@ -1677,8 +1677,8 @@ fn surface(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
         let lit = v.hot.and_then(|c| bound.get(c)).and_then(|b| b.0.clone());
         let chosen = v.map.clone().flatten();
         // Waiting for a click on the surface: its outline says where.
-        let edge = if v.map == Some(None) { Stroke::new(1.0, theme::ACCENT) } else { Stroke::NONE };
-        let frame = widgets::card().fill(theme::FIELD).stroke(edge).corner_radius(20);
+        let edge = if v.map == Some(None) { Stroke::new(1.0, theme::accent()) } else { Stroke::NONE };
+        let frame = widgets::card().fill(theme::field()).stroke(edge).corner_radius(20);
         let hit = frame.inner_margin(Margin::symmetric(20, 18)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let hit = surfaces::draw(

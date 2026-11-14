@@ -28,6 +28,8 @@ pub struct Settings {
     pub mcp_port: Option<u16>,
     /// The Live page, shared with phones and tablets.
     pub share: Share,
+    /// Light colors on the work screens; Stage mode stays dark.
+    pub light: bool,
 }
 
 /// Sharing the Live page with remotes: browsers on phones and tablets that show it and drive it.
@@ -81,6 +83,7 @@ impl Default for Settings {
             library_folders: Vec::new(),
             mcp_port: Some(7700),
             share: Share::default(),
+            light: false,
         }
     }
 }

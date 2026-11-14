@@ -84,7 +84,7 @@ fn blank(ui: &mut Ui, app: &mut App) {
     ui.with_layout(Layout::top_down(Align::Center), |ui| {
         ui.add_space((ui.available_height() / 2.0 - 110.0).max(40.0));
         ui.spacing_mut().item_spacing.y = 16.0;
-        let sig = theme::TEMPO;
+        let sig = theme::tempo();
         widgets::tile(ui, Icon::Song, sig.tile, sig.text, 40.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 4.0;
@@ -96,9 +96,9 @@ fn blank(ui: &mut Ui, app: &mut App) {
                     ui.add_space((ui.available_width() - width) / 2.0);
                     let (r, _) = ui.allocate_exact_size(vec2(width, 20.0), Sense::hover());
                     let p = ui.painter();
-                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, theme::TEXT2);
+                    p.galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, theme::text2());
                     let arrow = Rect::from_center_size(pos2(r.right() - 8.0, r.center().y), Vec2::splat(16.0));
-                    icons::paint(p, arrow, Icon::Arrow, theme::TEXT2);
+                    icons::paint(p, arrow, Icon::Arrow, theme::text2());
                 });
             }
         });
@@ -143,7 +143,7 @@ fn split(ui: &mut Ui, v: &mut View, height: f32) {
     }
     if hit.hovered() || hit.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
-        ui.painter().rect_filled(r.shrink2(vec2(r.width() / 2.0 - 20.0, 1.0)), 1.0, theme::DASH_STRONG);
+        ui.painter().rect_filled(r.shrink2(vec2(r.width() / 2.0 - 20.0, 1.0)), 1.0, theme::dash_strong());
     }
     ui.add_space(-8.0);
 }
@@ -152,19 +152,19 @@ fn split(ui: &mut Ui, v: &mut View, height: f32) {
 fn transport(ui: &mut Ui, app: &mut App, v: &mut View) {
     let size = if v.fit.touch { 44.0 } else { 36.0 };
     ui.spacing_mut().item_spacing.x = 2.0;
-    if widgets::icon_button_sized(ui, Icon::Start, "Back to start", size, theme::TEXT2).clicked() {
+    if widgets::icon_button_sized(ui, Icon::Start, "Back to start", size, theme::text2()).clicked() {
         app.engine.seek(0.0);
         v.start = 0.0;
     }
     let (icon, tip) = if playing(app) { (Icon::Pause, "Pause") } else { (Icon::Play, "Play") };
-    if widgets::icon_button_sized(ui, icon, tip, size, theme::TEXT).clicked() {
+    if widgets::icon_button_sized(ui, icon, tip, size, theme::text1()).clicked() {
         crate::toggle_play(app, v);
     }
-    if widgets::icon_button_sized(ui, Icon::Stop, "Stop", size, theme::TEXT2).clicked() {
+    if widgets::icon_button_sized(ui, Icon::Stop, "Stop", size, theme::text2()).clicked() {
         app.engine.stop();
         app.engine.seek(0.0);
     }
-    let color = if app.ui.looping { theme::ACCENT } else { theme::TEXT2 };
+    let color = if app.ui.looping { theme::accent() } else { theme::text2() };
     if widgets::icon_button_sized(ui, Icon::Loop, "Loop", size, color).clicked() {
         app.ui.looping = !app.ui.looping;
         app.apply_loop();
@@ -202,20 +202,21 @@ fn readout(ui: &mut Ui, app: &App, height: f32, short: bool) {
         })
         .collect();
     let (rect, _) = ui.allocate_exact_size(vec2(widths.iter().sum(), height), Sense::hover());
-    p.rect_filled(rect, 9.0, theme::FIELD);
+    p.rect_filled(rect, 9.0, theme::field());
     let mut x = rect.left();
     let y = rect.center().y;
     for (i, ((pre, value, post), w)) in parts.iter().zip(&widths).enumerate() {
         if i > 0 {
-            p.line_segment([pos2(x, y - 10.0), pos2(x, y + 10.0)], Stroke::new(1.0, theme::EDGE));
+            p.line_segment([pos2(x, y - 10.0), pos2(x, y + 10.0)], Stroke::new(1.0, theme::edge()));
         }
         let mut cx = x + 13.0;
         if !pre.is_empty() {
-            cx = theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, pre, 12.0, 400.0, theme::TEXT3).right() + 5.0;
+            cx =
+                theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, pre, 12.0, 400.0, theme::text3()).right() + 5.0;
         }
-        cx = theme::text(&p, pos2(cx, y), Align2::LEFT_CENTER, value, 17.0, 600.0, theme::TEXT).right() + 5.0;
+        cx = theme::text(&p, pos2(cx, y), Align2::LEFT_CENTER, value, 17.0, 600.0, theme::text1()).right() + 5.0;
         if !post.is_empty() {
-            theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, post, 12.0, 400.0, theme::TEXT3);
+            theme::text(&p, pos2(cx, y + 1.0), Align2::LEFT_CENTER, post, 12.0, 400.0, theme::text3());
         }
         x += w;
     }
@@ -237,7 +238,7 @@ fn header(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let more = widgets::icon_button_sized(ui, Icon::More, "More for this song", height, theme::TEXT2);
+            let more = widgets::icon_button_sized(ui, Icon::More, "More for this song", height, theme::text2());
             if more.clicked() {
                 v.menu = Some(Menu::new(more.rect.left_bottom() + vec2(-190.0, 4.0), 230.0, song_rows(app, song)));
             }
@@ -290,7 +291,7 @@ fn song_rows(app: &App, song: &str) -> Vec<Row> {
 }
 
 fn timeline_panel(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str, height: f32) {
-    Frame::new().fill(theme::PANEL).stroke(Stroke::new(1.0, theme::EDGE)).corner_radius(14).show(ui, |ui| {
+    Frame::new().fill(theme::panel()).stroke(Stroke::new(1.0, theme::edge())).corner_radius(14).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 0.0;
         let bar = tab_bar(ui, app, v, song);
@@ -306,9 +307,9 @@ const TABS: f32 = 52.0;
 fn tab_bar(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) -> f32 {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), TABS), Sense::hover());
     let round = egui::CornerRadius { nw: 14, ne: 14, sw: 0, se: 0 };
-    ui.painter().rect_filled(rect, round, theme::GROUND_DEEP);
+    ui.painter().rect_filled(rect, round, theme::ground_deep());
     let line_y = rect.bottom() - 0.5;
-    ui.painter().line_segment([pos2(rect.left(), line_y), pos2(rect.right(), line_y)], Stroke::new(1.0, theme::EDGE));
+    ui.painter().line_segment([pos2(rect.left(), line_y), pos2(rect.right(), line_y)], Stroke::new(1.0, theme::edge()));
     let inner = rect.shrink2(vec2(10.0, 0.0));
     let tools_w = tools_width(ui, app, v);
     let tools = Rect::from_min_max(pos2((inner.right() - tools_w).max(inner.left()), inner.top()), inner.max);
@@ -358,7 +359,7 @@ fn bar_tools(ui: &mut Ui, app: &mut App, v: &mut View) {
         return;
     }
     if ui.available_width() > 110.0 {
-        if widgets::icon_button_sized(ui, Icon::Plus, "Zoom in", 28.0, theme::TEXT2).clicked() {
+        if widgets::icon_button_sized(ui, Icon::Plus, "Zoom in", 28.0, theme::text2()).clicked() {
             v.tl.zoom = (v.tl.zoom * 1.25).min(timeline::MAX_ZOOM);
         }
         if ui.available_width() > 450.0 {
@@ -368,7 +369,7 @@ fn bar_tools(ui: &mut Ui, app: &mut App, v: &mut View) {
                 v.tl.zoom = timeline::MIN_ZOOM * span.powf(t);
             }
         }
-        if widgets::icon_button_sized(ui, Icon::Minus, "Zoom out", 28.0, theme::TEXT2).clicked() {
+        if widgets::icon_button_sized(ui, Icon::Minus, "Zoom out", 28.0, theme::text2()).clicked() {
             v.tl.zoom = (v.tl.zoom / 1.25).max(timeline::MIN_ZOOM);
         }
     }
@@ -406,22 +407,22 @@ fn tab(ui: &mut Ui, on: bool, icon: Option<Icon>, text: &str) -> egui::Response 
     let p = ui.painter();
     let round = egui::CornerRadius { nw: 9, ne: 9, sw: 0, se: 0 };
     if on {
-        p.rect_filled(rect, round, theme::PANEL);
-        let edge = Stroke::new(1.0, theme::EDGE);
+        p.rect_filled(rect, round, theme::panel());
+        let edge = Stroke::new(1.0, theme::edge());
         let (l, r, t, b) = (rect.left(), rect.right(), rect.top(), rect.bottom());
         p.line_segment([pos2(l + 0.5, t + 9.0), pos2(l + 0.5, b)], edge);
         p.line_segment([pos2(r - 0.5, t + 9.0), pos2(r - 0.5, b)], edge);
         p.line_segment([pos2(l + 9.0, t + 0.5), pos2(r - 9.0, t + 0.5)], edge);
     } else if resp.hovered() {
-        p.rect_filled(rect.shrink2(vec2(2.0, 0.0)), round, theme::NAV_HOVER);
+        p.rect_filled(rect.shrink2(vec2(2.0, 0.0)), round, theme::nav_hover());
     }
     let mut x = rect.left() + 14.0;
     if let Some(icon) = icon {
         let r = Rect::from_min_size(pos2(x, rect.center().y - 7.0), Vec2::splat(14.0));
-        icons::paint(p, r, icon, theme::SCENE.color);
+        icons::paint(p, r, icon, theme::scene().color);
         x += icon_w;
     }
-    let color = if on || resp.hovered() { theme::TEXT } else { theme::TEXT2 };
+    let color = if on || resp.hovered() { theme::text1() } else { theme::text2() };
     p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, color);
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, text));
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -461,7 +462,7 @@ fn scene_tabs(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
         }
     }
     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-        if widgets::icon_button_sized(ui, Icon::Plus, "New scene", 30.0, theme::TEXT2).clicked() {
+        if widgets::icon_button_sized(ui, Icon::Plus, "New scene", 30.0, theme::text2()).clicked() {
             let name = unique_name("Scene", |n| scenes.iter().any(|s| s == n));
             if let Some(s) = app.project.songs.get_mut(song) {
                 s.scenes.insert(name.clone(), Timeline::default());
@@ -471,7 +472,7 @@ fn scene_tabs(ui: &mut Ui, app: &mut App, v: &mut View, song: &str) {
             v.tl.rename_tab = Some(name);
         }
         if let Some(text) = scene_uses(app, song) {
-            widgets::chip(ui, &text, theme::HOVER, theme::TEXT2);
+            widgets::chip(ui, &text, theme::hover(), theme::text2());
         }
     });
 }
@@ -487,8 +488,8 @@ fn rename_tab(ui: &mut Ui, app: &mut App, v: &mut View, old: &str) {
             .id(id.with("field"))
             .frame(
                 Frame::new()
-                    .fill(theme::FIELD)
-                    .stroke(Stroke::new(1.0, theme::ACCENT))
+                    .fill(theme::field())
+                    .stroke(Stroke::new(1.0, theme::accent()))
                     .corner_radius(6)
                     .inner_margin(Margin::symmetric(6, 4)),
             )

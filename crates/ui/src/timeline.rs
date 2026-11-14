@@ -893,11 +893,11 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services
         }
         if on && touch && !is_flag(&b.kind) {
             for h in handle_rects(*r) {
-                p.rect_filled(h, 6.0, theme::ACCENT);
+                p.rect_filled(h, 6.0, theme::accent());
                 for dx in [-2.0, 2.0] {
                     let x = h.center().x + dx;
                     let c = h.center().y;
-                    let line = Stroke::new(2.0, theme::ON_ACCENT.gamma_multiply(0.7));
+                    let line = Stroke::new(2.0, theme::on_accent().gamma_multiply(0.7));
                     p.line_segment([pos2(x, c - 8.0), pos2(x, c + 8.0)], line);
                 }
             }
@@ -907,7 +907,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services
         && let Some(block) = u.block().filter(|b| b.0 == scene)
         && let Some(r) = rects.get(block.1)
     {
-        p.rect_stroke(r.expand(2.0), 7.0, Stroke::new(1.5, theme::PROBLEM), StrokeKind::Outside);
+        p.rect_stroke(r.expand(2.0), 7.0, Stroke::new(1.5, theme::problem()), StrokeKind::Outside);
     }
     if let Some(gh) = &ghost {
         let mut q = p.clone();
@@ -929,7 +929,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services
         && let Some(at) = pos
     {
         let m = Rect::from_two_pos(*origin, at);
-        p.rect(m, 0.0, theme::ACCENT.gamma_multiply(0.1), Stroke::new(1.0, theme::ACCENT), StrokeKind::Inside);
+        p.rect(m, 0.0, theme::accent().gamma_multiply(0.1), Stroke::new(1.0, theme::accent()), StrokeKind::Inside);
     }
     let looped = app.ui.looping.then(|| app.ui.range.unwrap_or((0.0, song.len(scene.as_deref()))));
     paint_ruler(&p, &g, &tempo, beats, &uses, &overlaps, app.ui.range, looped, v.tl.stopped.as_ref(), touch);
@@ -1245,7 +1245,7 @@ fn paint_grid(p: &Painter, g: &Geo, tempo: &TempoMap, rows: u32, beats: f64) {
     for r in 1..=rows {
         let y = g.top(r);
         if y > top && y < rect.bottom() {
-            p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, theme::EDGE));
+            p.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], Stroke::new(1.0, theme::edge()));
         }
     }
     let first = (f64::from(g.x / g.px).floor() - 1.0).max(0.0);
@@ -1257,9 +1257,9 @@ fn paint_grid(p: &Painter, g: &Geo, tempo: &TempoMap, rows: u32, beats: f64) {
         }
         let (_, b) = tempo.bar_beat(beat);
         if (b - 1.0).abs() < 1e-6 {
-            p.line_segment([pos2(x, top), pos2(x, rect.bottom())], Stroke::new(1.0, theme::GRID_BAR));
+            p.line_segment([pos2(x, top), pos2(x, rect.bottom())], Stroke::new(1.0, theme::grid_bar()));
         } else if g.px >= 8.0 {
-            p.line_segment([pos2(x, top), pos2(x, rect.bottom())], Stroke::new(1.0, theme::GRID_BEAT));
+            p.line_segment([pos2(x, top), pos2(x, rect.bottom())], Stroke::new(1.0, theme::grid_beat()));
         }
         beat += 1.0;
     }
@@ -1281,10 +1281,10 @@ fn paint_ruler(
 ) {
     let rect = g.rect;
     let ruler = Rect::from_min_size(rect.min, vec2(rect.width(), RULER));
-    p.rect_filled(ruler, 0.0, theme::PANEL);
+    p.rect_filled(ruler, 0.0, theme::panel());
     if let Some((a, z)) = range {
         let r = Rect::from_min_max(pos2(g.at(a), rect.top()), pos2(g.at(z), rect.top() + RULER));
-        p.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.24));
+        p.rect_filled(r, 0.0, theme::accent().gamma_multiply(0.24));
     }
     let bar_px = g.px * bar_len(tempo.sig_at(0.0)) as f32;
     let every = [1, 2, 4, 8, 16, 32].into_iter().find(|n| *n as f32 * bar_px >= 28.0).unwrap_or(64);
@@ -1296,25 +1296,25 @@ fn paint_ruler(
         }
         let (bar, b) = tempo.bar_beat(beat);
         if (b - 1.0).abs() < 1e-6 {
-            p.line_segment([pos2(x, rect.top()), pos2(x, rect.top() + RULER)], Stroke::new(1.0, theme::GRID_BAR));
+            p.line_segment([pos2(x, rect.top()), pos2(x, rect.top() + RULER)], Stroke::new(1.0, theme::grid_bar()));
             if (bar - 1) % every == 0 {
                 let at = pos2(x + 4.0, rect.top() + 4.0);
-                theme::text(p, at, Align2::LEFT_TOP, &bar.to_string(), 11.0, 500.0, theme::TEXT3);
+                theme::text(p, at, Align2::LEFT_TOP, &bar.to_string(), 11.0, 500.0, theme::text3());
             }
         }
         beat += 1.0;
     }
     if let Some((a, z)) = looped {
         let r = Rect::from_min_max(pos2(g.at(a), rect.top()), pos2(g.at(z), rect.top() + 5.0));
-        p.rect_filled(r, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, theme::TEXT2);
+        p.rect_filled(r, egui::CornerRadius { nw: 0, ne: 0, sw: 3, se: 3 }, theme::text2());
     }
     let row_top = rect.top() + NUMBERS;
     let late = |u: &TempoUse| overlaps.iter().any(|o| o.late.start == u.start && o.late.tempo == u.tempo);
     for (u, (at, end, text)) in uses.iter().zip(marks(uses)) {
         let hit = stopped.is_some_and(|s| s.start == u.start && s.tempo == u.tempo);
         let bad = late(u);
-        let color = if bad { theme::PROBLEM_TEXT } else { theme::TEMPO.text };
-        let line = if bad { theme::PROBLEM } else { theme::TEMPO.edge };
+        let color = if bad { theme::problem_text() } else { theme::tempo().text };
+        let line = if bad { theme::problem() } else { theme::tempo().edge };
         let x = g.at(at);
         p.line_segment([pos2(x, row_top), pos2(x, row_top + 16.0)], Stroke::new(1.0, line));
         if let Some(e) = end {
@@ -1322,7 +1322,7 @@ fn paint_ruler(
             let last = u.tempo.points.last().map_or(0.0, |q| q.bpm);
             let first = u.tempo.points.first().map_or(0.0, |q| q.bpm);
             let (y0, y1) = if last < first { (row_top + 2.0, row_top + 14.0) } else { (row_top + 14.0, row_top + 2.0) };
-            p.line_segment([pos2(x, y0), pos2(xe, y1)], Stroke::new(1.5, theme::TEMPO.text));
+            p.line_segment([pos2(x, y0), pos2(xe, y1)], Stroke::new(1.5, theme::tempo().text));
             p.line_segment([pos2(xe, row_top), pos2(xe, row_top + 16.0)], Stroke::new(1.0, line));
             theme::text(
                 p,
@@ -1345,22 +1345,22 @@ fn paint_ruler(
                 p.rect(
                     r.expand2(vec2(3.0, 1.0)),
                     4.0,
-                    theme::PROBLEM_FILL,
-                    Stroke::new(1.5, theme::PROBLEM),
+                    theme::problem_fill(),
+                    Stroke::new(1.5, theme::problem()),
                     StrokeKind::Outside,
                 );
             }
-            p.galley(r.min, g, if hit { theme::PROBLEM_LIGHT } else { color });
+            p.galley(r.min, g, if hit { theme::problem_light() } else { color });
         }
     }
     p.line_segment(
         [pos2(rect.left(), rect.top() + RULER), pos2(rect.right(), rect.top() + RULER)],
-        Stroke::new(1.0, theme::EDGE),
+        Stroke::new(1.0, theme::edge()),
     );
     if let (Some((a, z)), true) = (range, touch) {
         for x in [g.at(a), g.at(z)] {
             let c = pos2(x, rect.top() + 20.0);
-            p.circle(c, 10.0, theme::ACCENT, Stroke::new(3.0, theme::PANEL));
+            p.circle(c, 10.0, theme::accent(), Stroke::new(3.0, theme::panel()));
         }
     }
 }
@@ -1368,7 +1368,7 @@ fn paint_ruler(
 fn paint_range_under(p: &Painter, g: &Geo, range: Option<(f64, f64)>) {
     if let Some((a, z)) = range {
         let r = Rect::from_min_max(pos2(g.at(a), g.rect.top() + RULER), pos2(g.at(z), g.rect.bottom()));
-        p.rect_filled(r, 0.0, theme::ACCENT.gamma_multiply(0.07));
+        p.rect_filled(r, 0.0, theme::accent().gamma_multiply(0.07));
     }
 }
 
@@ -1376,7 +1376,7 @@ fn paint_range_under(p: &Painter, g: &Geo, range: Option<(f64, f64)>) {
 fn paint_spot(p: &Painter, g: &Geo, s: Spot) {
     let x = g.at(s.beat);
     let line = |a: f32, b: f32, w: f32, fade: f32| {
-        p.line_segment([pos2(x, a), pos2(x, b)], Stroke::new(w, theme::ACCENT.gamma_multiply(fade)));
+        p.line_segment([pos2(x, a), pos2(x, b)], Stroke::new(w, theme::accent().gamma_multiply(fade)));
     };
     line(g.rect.top() + RULER, g.rect.bottom(), 1.0, 0.25);
     line(g.top(s.row).max(g.rect.top() + RULER), g.top(s.row + 1).min(g.rect.bottom()), 2.0, 0.7);
@@ -1385,7 +1385,7 @@ fn paint_spot(p: &Painter, g: &Geo, s: Spot) {
 /// A dashed line down a block: where it would be cut.
 fn cut_line(p: &Painter, x: f32, r: Rect) {
     let pts = [pos2(x, r.top() + 2.0), pos2(x, r.bottom() - 2.0)];
-    p.extend(Shape::dashed_line(&pts, Stroke::new(2.0, theme::ACCENT), 4.0, 3.0));
+    p.extend(Shape::dashed_line(&pts, Stroke::new(2.0, theme::accent()), 4.0, 3.0));
 }
 
 /// The time selection's edges, the cuts it would make, and what a menu is about to split.
@@ -1402,7 +1402,10 @@ fn paint_range_over(
 ) {
     if let Some((a, z)) = range {
         for x in [g.at(a), g.at(z)] {
-            p.line_segment([pos2(x, g.rect.top() + RULER), pos2(x, g.rect.bottom())], Stroke::new(1.0, theme::ACCENT));
+            p.line_segment(
+                [pos2(x, g.rect.top() + RULER), pos2(x, g.rect.bottom())],
+                Stroke::new(1.0, theme::accent()),
+            );
         }
         for (b, r) in t.blocks.iter().zip(rects) {
             let len = song.block_len(b);
@@ -1436,14 +1439,18 @@ fn paint_playhead(p: &Painter, g: &Geo, app: &App, v: &View) {
         let x = g.at(s);
         if x >= rect.left() {
             let tri = vec![pos2(x - 5.0, rect.top() + 1.0), pos2(x + 5.0, rect.top() + 1.0), pos2(x, rect.top() + 9.0)];
-            p.add(Shape::closed_line(tri, Stroke::new(1.5, theme::ACCENT)));
+            p.add(Shape::closed_line(tri, Stroke::new(1.5, theme::accent())));
         }
     }
     let x = g.at(app.engine.shared().beat());
     if x >= rect.left() - 6.0 {
-        p.rect_filled(Rect::from_min_max(pos2(x - 1.5, rect.top()), pos2(x + 1.5, rect.bottom())), 2.0, theme::ACCENT);
+        p.rect_filled(
+            Rect::from_min_max(pos2(x - 1.5, rect.top()), pos2(x + 1.5, rect.bottom())),
+            2.0,
+            theme::accent(),
+        );
         let tri = vec![pos2(x - 6.0, rect.top()), pos2(x + 6.0, rect.top()), pos2(x, rect.top() + 10.0)];
-        p.add(Shape::convex_polygon(tri, theme::ACCENT, Stroke::NONE));
+        p.add(Shape::convex_polygon(tri, theme::accent(), Stroke::NONE));
     }
 }
 
@@ -1460,10 +1467,10 @@ fn paint_stop_tip(p: &Painter, at: Pos2, other: &TempoUse, tempo: &TempoMap, wit
         r = r.translate(vec2(-size.x - 32.0, 0.0));
     }
     let r = r.translate(vec2(0.0, (within.bottom() - r.bottom()).min(0.0)));
-    p.rect(r, 7.0, theme::PROBLEM_FILL, Stroke::new(1.0, theme::PROBLEM_EDGE), StrokeKind::Inside);
+    p.rect(r, 7.0, theme::problem_fill(), Stroke::new(1.0, theme::problem_edge()), StrokeKind::Inside);
     let icon = Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(13.0));
-    icons::paint(p, icon, Icon::Warn, theme::PROBLEM_LIGHT);
-    p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, theme::PROBLEM_LIGHT);
+    icons::paint(p, icon, Icon::Warn, theme::problem_light());
+    p.galley(pos2(r.left() + 28.0, r.center().y - g.size().y / 2.0), g, theme::problem_light());
 }
 
 /// A block's icon and colors; a patch change takes its patch's.
@@ -1478,10 +1485,10 @@ fn look(app: &App, kind: &BlockKind) -> (Icon, theme::Signal) {
 fn badge(p: &Painter, x: f32, y: f32) -> f32 {
     let g = theme::galley(p, "Overlaps", 11.0, 700.0, 100.0);
     let r = Rect::from_min_size(pos2(x, y - 9.0), vec2(g.size().x + 27.0, 18.0));
-    p.rect_filled(r, 9.0, theme::PROBLEM_FILL);
+    p.rect_filled(r, 9.0, theme::problem_fill());
     let icon = Rect::from_center_size(pos2(r.left() + 12.0, y), Vec2::splat(11.0));
-    icons::paint(p, icon, Icon::Warn, theme::PROBLEM_LIGHT);
-    p.galley(pos2(r.left() + 21.0, y - g.size().y / 2.0), g, theme::PROBLEM_LIGHT);
+    icons::paint(p, icon, Icon::Warn, theme::problem_light());
+    p.galley(pos2(r.left() + 21.0, y - g.size().y / 2.0), g, theme::problem_light());
     r.width()
 }
 
@@ -1498,14 +1505,14 @@ fn paint_flag(
     bad: bool,
     touch: bool,
 ) {
-    let pole = if bad { theme::PROBLEM } else { sig.color };
+    let pole = if bad { theme::problem() } else { sig.color };
     p.rect_filled(Rect::from_min_max(r.min, pos2(r.left() + 2.0, bottom)), 1.0, pole);
     p.rect_filled(r, 6.0, sig.fill);
     if bad {
-        p.rect_stroke(r, 6.0, Stroke::new(1.5, theme::PROBLEM), StrokeKind::Inside);
+        p.rect_stroke(r, 6.0, Stroke::new(1.5, theme::problem()), StrokeKind::Inside);
     }
     if selected {
-        p.rect_stroke(r.expand(1.0), 7.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
+        p.rect_stroke(r.expand(1.0), 7.0, Stroke::new(2.0, theme::accent()), StrokeKind::Outside);
     }
     let i = Rect::from_center_size(pos2(r.left() + 16.5, r.center().y), Vec2::splat(13.0));
     icons::paint(p, i, icon, sig.text);
@@ -1529,8 +1536,8 @@ fn paint_flag(
 fn paint_fade(p: &Painter, body: Rect, w: f32, out: bool) {
     let (x0, x1) = if out { (body.right(), body.right() - w) } else { (body.left(), body.left() + w) };
     let tri = vec![pos2(x0, body.top()), pos2(x1, body.top()), pos2(x0, body.bottom())];
-    p.add(Shape::convex_polygon(tri, theme::FIELD.gamma_multiply(0.72), Stroke::NONE));
-    p.line_segment([pos2(x0, body.bottom()), pos2(x1, body.top())], Stroke::new(1.5, theme::TEXT));
+    p.add(Shape::convex_polygon(tri, theme::field().gamma_multiply(0.72), Stroke::NONE));
+    p.line_segment([pos2(x0, body.bottom()), pos2(x1, body.top())], Stroke::new(1.5, theme::text1()));
 }
 
 /// A clip, a scene or a tempo curve: a box as long as it plays.
@@ -1548,12 +1555,12 @@ fn paint_block(
     g: &Geo,
 ) {
     let sig = theme::block(&b.kind);
-    p.rect(r, 7.0, sig.fill, Stroke::new(1.0, if bad { theme::PROBLEM } else { sig.edge }), StrokeKind::Inside);
+    p.rect(r, 7.0, sig.fill, Stroke::new(1.0, if bad { theme::problem() } else { sig.edge }), StrokeKind::Inside);
     if bad {
-        p.rect_stroke(r.shrink(1.0), 6.0, Stroke::new(1.0, theme::PROBLEM), StrokeKind::Inside);
+        p.rect_stroke(r.shrink(1.0), 6.0, Stroke::new(1.0, theme::problem()), StrokeKind::Inside);
     }
     if selected {
-        p.rect_stroke(r.expand(1.0), 8.0, Stroke::new(2.0, theme::ACCENT), StrokeKind::Outside);
+        p.rect_stroke(r.expand(1.0), 8.0, Stroke::new(2.0, theme::accent()), StrokeKind::Outside);
     }
     let q = p.with_clip_rect(r.shrink(1.0).intersect(p.clip_rect()));
     let (icon, name) = match &b.kind {
@@ -1610,7 +1617,7 @@ fn paint_block(
             if selected {
                 for out in [false, true] {
                     let c = fade_handle(r, a, px, out);
-                    p.circle(c, 7.0, theme::TEXT, Stroke::new(2.0, theme::FIELD));
+                    p.circle(c, 7.0, theme::text1(), Stroke::new(2.0, theme::field()));
                 }
             }
         }
@@ -1660,11 +1667,11 @@ pub(crate) fn preview(p: &Painter, r: Rect, t: &Timeline, song: &Song, px: f32, 
                     _ = p.rect_filled(
                         Rect::from_min_size(pos2(x, r.top() + 26.0), vec2(3.0, 12.0)),
                         1.0,
-                        theme::INSTRUMENT.color,
+                        theme::instrument().color,
                     )
                 }
                 BlockKind::Tempo(_) => {
-                    let c = theme::TEMPO.text;
+                    let c = theme::tempo().text;
                     p.rect_filled(Rect::from_min_size(pos2(x + 4.0, r.top() + 26.0), vec2(3.0, 12.0)), 1.0, c);
                 }
                 BlockKind::Audio(_) | BlockKind::Midi(_) | BlockKind::Scene(_) => {
@@ -1699,9 +1706,9 @@ fn paint_curve(p: &Painter, r: Rect, t: &TempoBlock) {
             pos2(x(at), y(t.bpm_at(at)))
         })
         .collect();
-    p.add(Shape::line(line, Stroke::new(1.75, theme::TEMPO.text)));
+    p.add(Shape::line(line, Stroke::new(1.75, theme::tempo().text)));
     for q in &t.points {
-        p.circle_filled(pos2(x(q.at), y(q.bpm)), 3.0, theme::TEMPO.text);
+        p.circle_filled(pos2(x(q.at), y(q.bpm)), 3.0, theme::tempo().text);
     }
 }
 
@@ -1774,11 +1781,11 @@ fn overlap_message(
                 ui.set_width(312.0);
                 ui.spacing_mut().item_spacing.y = 10.0;
                 ui.horizontal_top(|ui| {
-                    widgets::tile(ui, Icon::Warn, theme::PROBLEM_FILL, theme::PROBLEM_TEXT, 22.0);
+                    widgets::tile(ui, Icon::Warn, theme::problem_fill(), theme::problem_text(), 22.0);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 3.0;
                         ui.label(theme::t(&title, 14.0, 600.0));
-                        ui.label(theme::t(&detail, 13.0, 400.0).color(theme::TEXT2));
+                        ui.label(theme::t(&detail, 13.0, 400.0).color(theme::text2()));
                     });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -1840,7 +1847,7 @@ fn quick_actions(ui: &Ui, app: &mut App, v: &mut View, services: &Services, g: &
                             picked = Some(cmd);
                         }
                     }
-                    if widgets::icon_button_sized(ui, Icon::More, "More actions", 40.0, theme::TEXT).clicked() {
+                    if widgets::icon_button_sized(ui, Icon::More, "More actions", 40.0, theme::text1()).clicked() {
                         more = ui.ctx().pointer_interact_pos();
                     }
                 });

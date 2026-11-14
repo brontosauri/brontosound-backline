@@ -7,7 +7,7 @@ use crate::widgets::{self, Look};
 use crate::{Services, View, browser, theme};
 use backline_app::App;
 use backline_model::{AudioBus, Controller, MidiBus, MidiCtl, MidiOut, MidiSource, brand};
-use egui::{Align, Align2, Color32, Frame, Layout, Margin, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
+use egui::{Align, Align2, Frame, Layout, Margin, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
@@ -95,9 +95,9 @@ fn nav(ui: &mut Ui, v: &mut View) {
             let on = v.tab == tab;
             let p = ui.painter();
             if on || resp.hovered() {
-                p.rect_filled(rect, 9.0, if on { theme::HOVER } else { theme::NAV_HOVER });
+                p.rect_filled(rect, 9.0, if on { theme::hover() } else { theme::nav_hover() });
             }
-            let color = if on || resp.hovered() { theme::TEXT } else { theme::TEXT2 };
+            let color = if on || resp.hovered() { theme::text1() } else { theme::text2() };
             let weight = if on { 650.0 } else { 550.0 };
             theme::text(p, pos2(rect.left() + 12.0, rect.center().y), Align2::LEFT_CENTER, text, 14.0, weight, color);
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, on, text));
@@ -113,7 +113,7 @@ fn page_title(ui: &mut Ui, title: &str, sub: &str) {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.add_space(6.0);
         ui.label(theme::tw(title, 24.0, 700.0, 92.0));
-        ui.label(theme::t(sub, 14.0, 400.0).color(theme::TEXT2));
+        ui.label(theme::t(sub, 14.0, 400.0).color(theme::text2()));
     });
 }
 
@@ -193,7 +193,7 @@ fn interface(ui: &mut Ui, app: &mut App) {
                 None => format!("Connected, with {} outputs and {} inputs", st.outputs, st.inputs),
                 Some(e) => widgets::sentence(e),
             };
-            ui.label(theme::t(text, 13.0, 400.0).color(if ok { theme::TEXT2 } else { theme::PROBLEM }));
+            ui.label(theme::t(text, 13.0, 400.0).color(if ok { theme::text2() } else { theme::problem() }));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button(ui, Look::Secondary, Some(Icon::Refresh), "Reconnect", 34.0).clicked() {
                     ui.ctx().data_mut(|d| d.remove::<Devices>(id));
@@ -287,9 +287,9 @@ fn latency(ui: &mut Ui, ms: f32) {
             let p = ui.painter();
             let bar = Rect::from_min_size(pos2(rect.left(), rect.top() + 6.0), vec2(rect.width(), 8.0));
             let zones = [
-                (0.0, 0.25, Color32::from_rgb(0x1F, 0x5A, 0x3A), "Feels instant"),
-                (0.25, 0.5, Color32::from_rgb(0x5A, 0x4A, 0x1E), "Noticeable"),
-                (0.5, 1.0, Color32::from_rgb(0x5A, 0x2A, 0x2C), "Too late to play"),
+                (0.0, 0.25, theme::pick(0x1F5A3A, 0xBBF7D0), "Feels instant"),
+                (0.25, 0.5, theme::pick(0x5A4A1E, 0xFDE68A), "Noticeable"),
+                (0.5, 1.0, theme::pick(0x5A2A2C, 0xFECACA), "Too late to play"),
             ];
             for (i, (a, b, color, text)) in zones.iter().enumerate() {
                 let r = Rect::from_min_max(
@@ -302,10 +302,10 @@ fn latency(ui: &mut Ui, ms: f32) {
                     1 => (pos2(r.center().x, bar.bottom() + 8.0), Align2::CENTER_TOP),
                     _ => (pos2(r.right(), bar.bottom() + 8.0), Align2::RIGHT_TOP),
                 };
-                theme::text(p, pos, anchor, text, 11.5, 400.0, theme::TEXT3);
+                theme::text(p, pos, anchor, text, 11.5, 400.0, theme::text3());
             }
             let x = bar.left() + (ms / 40.0).clamp(0.0, 1.0) * bar.width();
-            p.rect_filled(Rect::from_center_size(pos2(x, bar.center().y), vec2(4.0, 16.0)), 2.0, theme::TEXT);
+            p.rect_filled(Rect::from_center_size(pos2(x, bar.center().y), vec2(4.0, 16.0)), 2.0, theme::text1());
         });
         let advice = if ms < 10.0 {
             "Good for playing live. If notes feel late, lower the buffer size. If you hear clicks, raise it."
@@ -314,7 +314,7 @@ fn latency(ui: &mut Ui, ms: f32) {
         } else {
             "Too late to play live. Lower the buffer size."
         };
-        ui.add(egui::Label::new(theme::t(advice, 12.5, 400.0).color(theme::TEXT2)).wrap());
+        ui.add(egui::Label::new(theme::t(advice, 12.5, 400.0).color(theme::text2())).wrap());
     });
 }
 
@@ -322,9 +322,9 @@ fn latency(ui: &mut Ui, ms: f32) {
 fn channel(ui: &mut Ui, on: bool, n: usize) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
     let (fill, edge, fg) = if on {
-        (theme::ACCENT_FILL, theme::ACCENT_EDGE, theme::ACCENT_TEXT)
+        (theme::accent_fill(), theme::accent_edge(), theme::accent_text())
     } else {
-        (theme::FIELD, if resp.hovered() { theme::FIELD_HOVER } else { theme::LINE }, theme::TEXT3)
+        (theme::field(), if resp.hovered() { theme::field_hover() } else { theme::line() }, theme::text3())
     };
     let p = ui.painter();
     p.rect(rect, 8.0, fill, Stroke::new(1.0, edge), StrokeKind::Inside);
@@ -418,9 +418,9 @@ fn controllers(ui: &mut Ui, app: &mut App, v: &mut View) -> bool {
                         let name = if c.port.is_empty() { "No port yet".to_string() } else { short_port(&c.port) };
                         ui.label(theme::t(name, 14.0, 600.0));
                         let (sub, color) = if connected {
-                            (format!("Mapped to {}", c.surface), theme::TEXT2)
+                            (format!("Mapped to {}", c.surface), theme::text2())
                         } else {
-                            (format!("Not connected. Mapped to {}", c.surface), theme::PROBLEM_TEXT)
+                            (format!("Not connected. Mapped to {}", c.surface), theme::problem_text())
                         };
                         ui.label(theme::t(sub, 12.5, 400.0).color(color));
                     });
@@ -456,9 +456,9 @@ fn controllers(ui: &mut Ui, app: &mut App, v: &mut View) -> bool {
                         None => "Click a knob, fader or pad here, then move the matching one on your device.".into(),
                     };
                     ui.label(theme::t(hint, 12.5, 400.0).color(if learning.is_some() {
-                        theme::ACCENT_TEXT
+                        theme::accent_text()
                     } else {
-                        theme::TEXT3
+                        theme::text3()
                     }));
                     if let Some(s) = app.project.surface(&c2.surface) {
                         let hit = surfaces::draw(
@@ -514,7 +514,7 @@ fn controllers(ui: &mut Ui, app: &mut App, v: &mut View) -> bool {
             }
         });
         ui.add_space(4.0);
-        ui.label(theme::t("Groups songs can play from", 13.0, 600.0).color(theme::TEXT2));
+        ui.label(theme::t("Groups songs can play from", 13.0, 600.0).color(theme::text2()));
         changed |= groups(ui, app, &ports);
         let connected: Vec<String> = ports
             .iter()
@@ -546,8 +546,8 @@ fn groups(ui: &mut Ui, app: &mut App, ports: &[backline_engine::PortInfo]) -> bo
                     Some(c) => format!("{}, channel {c}", short_port(&src.port)),
                     None => short_port(&src.port),
                 };
-                let chip =
-                    widgets::chip(ui, &text, theme::HOVER, theme::TEXT).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let chip = widgets::chip(ui, &text, theme::hover(), theme::text1())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 egui::Popup::menu(&chip).width(200.0).show(|ui| {
                     if widgets::item(ui, src.channel.is_none(), "Any channel").clicked() {
                         src.channel = None;
@@ -569,7 +569,7 @@ fn groups(ui: &mut Ui, app: &mut App, ports: &[backline_engine::PortInfo]) -> bo
                 bus.sources.remove(k);
                 changed = true;
             }
-            let add = widgets::icon_button_sized(ui, Icon::Plus, "Add a keyboard to this group", 26.0, theme::TEXT2);
+            let add = widgets::icon_button_sized(ui, Icon::Plus, "Add a keyboard to this group", 26.0, theme::text2());
             egui::Popup::menu(&add).width(240.0).show(|ui| {
                 for n in &names {
                     if widgets::item(ui, false, &short_port(n)).clicked() {
@@ -581,7 +581,7 @@ fn groups(ui: &mut Ui, app: &mut App, ports: &[backline_engine::PortInfo]) -> bo
                     widgets::hint(ui, "Plug in a keyboard first.");
                 }
             });
-            if widgets::icon_button_sized(ui, Icon::Close, &format!("Remove {}", bus.name), 26.0, theme::TEXT3)
+            if widgets::icon_button_sized(ui, Icon::Close, &format!("Remove {}", bus.name), 26.0, theme::text3())
                 .clicked()
             {
                 remove = Some(i);
@@ -627,7 +627,7 @@ fn midi_outputs(ui: &mut Ui, app: &mut App) -> bool {
         let mut add = false;
         if app.settings.midi_outputs.is_empty() {
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::hover());
-            widgets::dashed(ui.painter(), rect, 10.0, theme::DASH);
+            widgets::dashed(ui.painter(), rect, 10.0, theme::dash());
             theme::text(
                 ui.painter(),
                 pos2(rect.left() + 14.0, rect.center().y),
@@ -635,7 +635,7 @@ fn midi_outputs(ui: &mut Ui, app: &mut App) -> bool {
                 "No MIDI outputs yet.",
                 13.0,
                 400.0,
-                theme::TEXT2,
+                theme::text2(),
             );
             let at =
                 Rect::from_min_max(pos2(rect.right() - 170.0, rect.top()), pos2(rect.right() - 14.0, rect.bottom()));
@@ -663,7 +663,7 @@ fn folders(ui: &mut Ui, list: &mut Vec<std::path::PathBuf>, services: &Services,
     let mut remove = None;
     for (i, f) in list.iter().enumerate() {
         ui.horizontal(|ui| {
-            widgets::tile(ui, Icon::Folder, theme::HOVER, theme::TEXT2, 26.0);
+            widgets::tile(ui, Icon::Folder, theme::hover(), theme::text2(), 26.0);
             ui.label(theme::t(f.display().to_string(), 13.5, 400.0));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::icon_button(ui, Icon::Close, "Remove this folder").clicked() {
@@ -698,7 +698,7 @@ fn plugins_tab(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
             1 => "1 plug-in found.".to_string(),
             n => format!("{n} plug-ins found."),
         };
-        ui.label(theme::t(text, 14.0, 400.0).color(theme::TEXT2));
+        ui.label(theme::t(text, 14.0, 400.0).color(theme::text2()));
         browser::scan(ui, app, v);
     });
     let changed = section(ui, "Plug-in folders", "Extra places to look. The usual folders are always scanned.", |ui| {
@@ -754,10 +754,10 @@ fn assistant_tab(ui: &mut Ui, app: &mut App) {
         ui.horizontal(|ui| {
             let w = ui.available_width() - 90.0;
             let (rect, _) = ui.allocate_exact_size(vec2(w, 36.0), Sense::hover());
-            ui.painter().rect(rect, 8.0, theme::FIELD, Stroke::new(1.0, theme::LINE), StrokeKind::Inside);
+            ui.painter().rect(rect, 8.0, theme::field(), Stroke::new(1.0, theme::line()), StrokeKind::Inside);
             let at = pos2(rect.left() + 12.0, rect.center().y);
             let font = egui::FontId::monospace(12.5);
-            ui.painter().with_clip_rect(rect.shrink(4.0)).text(at, Align2::LEFT_CENTER, &cmd, font, theme::TEXT2);
+            ui.painter().with_clip_rect(rect.shrink(4.0)).text(at, Align2::LEFT_CENTER, &cmd, font, theme::text2());
             if widgets::secondary(ui, None, "Copy").clicked() {
                 ui.ctx().copy_text(cmd.clone());
             }

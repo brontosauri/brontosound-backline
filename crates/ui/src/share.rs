@@ -89,7 +89,7 @@ pub(crate) fn panel(ui: &mut Ui, app: &mut App) {
                     for (i, a) in status.lan.iter().enumerate() {
                         let text = a.trim_start_matches("http://");
                         if i != picked {
-                            let other = theme::t(text, 16.0, 600.0).color(theme::TEXT3);
+                            let other = theme::t(text, 16.0, 600.0).color(theme::text3());
                             if ui.add(egui::Label::new(other).sense(Sense::click())).clicked() {
                                 ui.data_mut(|d| d.insert_temp(pick, i));
                             }
@@ -98,13 +98,13 @@ pub(crate) fn panel(ui: &mut Ui, app: &mut App) {
                         }
                     }
                     if let Some(e) = &status.lan_error {
-                        ui.label(theme::t(e, 13.5, 400.0).color(theme::PROBLEM_TEXT));
+                        ui.label(theme::t(e, 13.5, 400.0).color(theme::problem_text()));
                     }
-                    ui.label(theme::t("For devices on this network", 13.5, 400.0).color(theme::TEXT3));
+                    ui.label(theme::t("For devices on this network", 13.5, 400.0).color(theme::text3()));
                 } else if let (Some(a), Some(w)) = (&address, &whole) {
                     address_line(ui, a.trim_start_matches("https://").trim_start_matches("http://"), w);
                     let host = linked.as_deref().unwrap_or_default();
-                    ui.label(theme::t(format!("For devices that can open {host}"), 13.5, 400.0).color(theme::TEXT3));
+                    ui.label(theme::t(format!("For devices that can open {host}"), 13.5, 400.0).color(theme::text3()));
                 }
                 if needs_pin {
                     ui.horizontal(|ui| {
@@ -149,7 +149,7 @@ pub(crate) fn panel(ui: &mut Ui, app: &mut App) {
                     let direct = pages.iter().filter(|r| r.direct).count();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        widgets::dot(ui, if direct == pages.len() { theme::READY } else { theme::ACCENT });
+                        widgets::dot(ui, if direct == pages.len() { theme::ready() } else { theme::accent() });
                         ui.label(theme::t(name, 14.0, 500.0));
                         let mut how = Vec::new();
                         if pages.len() > 1 {
@@ -162,7 +162,7 @@ pub(crate) fn panel(ui: &mut Ui, app: &mut App) {
                                 d => format!("{d} direct, {} relayed", pages.len() - d),
                             });
                         }
-                        ui.label(theme::t(how.join(" · "), 14.0, 400.0).color(theme::TEXT3));
+                        ui.label(theme::t(how.join(" · "), 14.0, 400.0).color(theme::text3()));
                     });
                 }
             });
@@ -183,7 +183,7 @@ fn address_line(ui: &mut Ui, text: &str, whole: &str) {
         let line = ui
             .add(egui::Label::new(theme::t(text, 16.0, 600.0)).sense(Sense::click()))
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let icon = widgets::icon_button_sized(ui, Icon::Copy, "Copy", 26.0, theme::TEXT3);
+        let icon = widgets::icon_button_sized(ui, Icon::Copy, "Copy", 26.0, theme::text3());
         if line.clicked() || icon.clicked() {
             ui.ctx().copy_text(whole.to_string());
             // Read the clock first: asking egui for it while it hands out its data locks up.
@@ -191,7 +191,7 @@ fn address_line(ui: &mut Ui, text: &str, whole: &str) {
             ui.data_mut(|d| d.insert_temp(id, now));
         }
         if copied {
-            ui.label(theme::t("Copied", 13.5, 500.0).color(theme::READY));
+            ui.label(theme::t("Copied", 13.5, 500.0).color(theme::ready()));
         }
     });
 }
@@ -199,17 +199,17 @@ fn address_line(ui: &mut Ui, text: &str, whole: &str) {
 /// How the connection to Brontosound is going.
 fn link_line(ui: &mut Ui, app: &mut App, host: &str, state: &LinkState) {
     let (color, text) = match state {
-        LinkState::On => (theme::READY, "connected"),
-        LinkState::Off | LinkState::Connecting => (theme::TEXT3, "connecting"),
-        LinkState::Retrying => (theme::ACCENT, "out of reach, trying again"),
-        LinkState::Taken => (theme::PROBLEM, "another Backline took over"),
-        LinkState::Refused => (theme::PROBLEM, "no longer linked"),
+        LinkState::On => (theme::ready(), "connected"),
+        LinkState::Off | LinkState::Connecting => (theme::text3(), "connecting"),
+        LinkState::Retrying => (theme::accent(), "out of reach, trying again"),
+        LinkState::Taken => (theme::problem(), "another Backline took over"),
+        LinkState::Refused => (theme::problem(), "no longer linked"),
     };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         widgets::dot(ui, color);
         ui.label(theme::t(host, 14.0, 500.0));
-        ui.label(theme::t(text, 14.0, 400.0).color(theme::TEXT3));
+        ui.label(theme::t(text, 14.0, 400.0).color(theme::text3()));
         if *state == LinkState::Taken && widgets::button(ui, Look::Secondary, None, "Take back", 28.0).clicked() {
             app.share.take = true;
         }
@@ -224,11 +224,11 @@ pub(crate) fn button(ui: &mut Ui, app: &mut App) {
     let g = theme::galley(ui.painter(), &text, 14.0, 650.0, f32::INFINITY);
     let (rect, resp) = ui.allocate_exact_size(vec2(14.0 + 18.0 + 10.0 + g.size().x + 14.0, 40.0), Sense::click());
     let p = ui.painter();
-    let fill = if resp.hovered() { theme::RAISED_HOVER } else { theme::EDGE };
-    p.rect(rect, 10.0, fill, Stroke::new(1.0, if on { theme::ACCENT_EDGE } else { fill }), StrokeKind::Inside);
+    let fill = if resp.hovered() { theme::raised_hover() } else { theme::edge() };
+    p.rect(rect, 10.0, fill, Stroke::new(1.0, if on { theme::accent_edge() } else { fill }), StrokeKind::Inside);
     let icon = Rect::from_min_size(pos2(rect.left() + 14.0, rect.center().y - 9.0), Vec2::splat(18.0));
-    icons::paint(p, icon, Icon::Share, if on { theme::ACCENT } else { theme::TEXT2 });
-    p.galley(pos2(icon.right() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
+    icons::paint(p, icon, Icon::Share, if on { theme::accent() } else { theme::text2() });
+    p.galley(pos2(icon.right() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::text1());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Share"));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     egui::Popup::from_toggle_button_response(&resp)
@@ -248,7 +248,7 @@ pub(crate) fn settings(ui: &mut Ui, app: &mut App, section: impl Fn(&mut Ui, &st
         panel(ui, app);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            ui.label(theme::t("Port", 14.0, 400.0).color(theme::TEXT2));
+            ui.label(theme::t("Port", 14.0, 400.0).color(theme::text2()));
             let id = egui::Id::unique("share_port");
             let mut buf = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| app.settings.share.port.to_string());
             let r = widgets::text_field(ui, &mut buf, 90.0, "7707");

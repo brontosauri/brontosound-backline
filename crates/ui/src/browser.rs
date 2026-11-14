@@ -117,7 +117,7 @@ fn panel(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, footer: 
             });
         });
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-        ui.painter().rect_filled(line, 0.0, theme::EDGE);
+        ui.painter().rect_filled(line, 0.0, theme::edge());
         Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| match footer {
             Footer::NewSong => {
                 if widgets::button(ui, Look::Ghost, Some(Icon::Plus), "New song", 28.0).clicked() {
@@ -200,9 +200,9 @@ fn preview_footer(ui: &mut Ui, v: &mut View) {
             None => ("Nothing playing".into(), String::new()),
         };
         let (icon, sig) = match v.preview.as_ref().and_then(|p| p.clip.as_ref()) {
-            Some(c) if backline_app::is_midi(&c.to_string_lossy()) => (Icon::Midi, theme::MIDI),
-            Some(_) => (Icon::Audio, theme::AUDIO),
-            None => (Icon::Keyboard, theme::INSTRUMENT),
+            Some(c) if backline_app::is_midi(&c.to_string_lossy()) => (Icon::Midi, theme::midi()),
+            Some(_) => (Icon::Audio, theme::audio()),
+            None => (Icon::Keyboard, theme::instrument()),
         };
         widgets::tile(ui, icon, sig.tile, sig.color, 26.0);
         ui.vertical(|ui| {
@@ -219,7 +219,7 @@ fn preview_footer(ui: &mut Ui, v: &mut View) {
         if widgets::switch(ui, &mut on, "Preview on click").changed() {
             v.preview_on = on;
         }
-        ui.label(theme::t("Preview on click", 13.0, 400.0).color(theme::TEXT2));
+        ui.label(theme::t("Preview on click", 13.0, 400.0).color(theme::text2()));
     });
 }
 
@@ -423,13 +423,13 @@ fn search(ui: &mut Ui, v: &mut View, hint: &str) {
     }
     let focused = ui.memory(|m| m.has_focus(id));
     let p = ui.painter();
-    let border = if focused { theme::ACCENT } else { theme::LINE };
-    p.rect(rect, 8.0, theme::FIELD, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    let border = if focused { theme::accent() } else { theme::line() };
+    p.rect(rect, 8.0, theme::field(), egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
     icons::paint(
         p,
         Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 8.0), Vec2::splat(16.0)),
         Icon::Search,
-        theme::TEXT3,
+        theme::text3(),
     );
     let inner = Rect::from_min_max(pos2(rect.left() + 34.0, rect.top()), pos2(rect.right() - 8.0, rect.bottom()));
     ui.put(
@@ -456,15 +456,15 @@ fn chips(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
             let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 22.0, 28.0), Sense::click());
             let p = ui.painter();
             let fill = if on {
-                theme::HOVER
+                theme::hover()
             } else if resp.hovered() {
-                theme::GHOST_HOVER
+                theme::ghost_hover()
             } else {
                 Color32::TRANSPARENT
             };
-            let edge = if on { theme::FIELD_HOVER } else { theme::LINE };
+            let edge = if on { theme::field_hover() } else { theme::line() };
             p.rect(rect, 14.0, fill, egui::Stroke::new(1.0, edge), egui::StrokeKind::Inside);
-            p.galley(rect.center() - g.size() / 2.0, g, if on { theme::TEXT } else { theme::TEXT2 });
+            p.galley(rect.center() - g.size() / 2.0, g, if on { theme::text1() } else { theme::text2() });
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, name));
             if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 v.filter = f;
@@ -472,7 +472,7 @@ fn chips(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
         }
         if let Some(pick) = &services.pick_folder {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if widgets::icon_button_sized(ui, Icon::Folder, "Add a folder", 30.0, theme::TEXT2).clicked()
+                if widgets::icon_button_sized(ui, Icon::Folder, "Add a folder", 30.0, theme::text2()).clicked()
                     && let Some(dir) = pick("Add a folder to Files")
                 {
                     app.settings.library_folders.push(dir);
@@ -508,15 +508,15 @@ fn row(
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, name));
     let p = ui.painter();
     if on {
-        p.rect_filled(rect, 8.0, theme::HOVER);
+        p.rect_filled(rect, 8.0, theme::hover());
     } else if resp.hovered() {
-        p.rect_filled(rect, 8.0, theme::CARD);
+        p.rect_filled(rect, 8.0, theme::card());
     }
     let mut x = rect.left() + 6.0 + depth as f32 * 16.0;
     let y = rect.center().y;
     if let Some(open) = open {
         let icon = if open { Icon::Down } else { Icon::Right };
-        icons::paint(p, Rect::from_center_size(pos2(x + 7.0, y), Vec2::splat(14.0)), icon, theme::TEXT3);
+        icons::paint(p, Rect::from_center_size(pos2(x + 7.0, y), Vec2::splat(14.0)), icon, theme::text3());
     }
     x += 21.0;
     match tile {
@@ -526,16 +526,16 @@ fn row(
     let label_x = x + 29.0;
     let room = rect.right() - label_x - 8.0;
     let meta_max = if meta.is_empty() { 0.0 } else { (room * 0.55).max(40.0) };
-    let meta_color = if on && meta_color == theme::TEXT3 { theme::TEXT2 } else { meta_color };
+    let meta_color = if on && meta_color == theme::text3() { theme::text2() } else { meta_color };
     let meta_rect =
         theme::text_max(p, pos2(rect.right() - 8.0, y), Align2::RIGHT_CENTER, meta, 12.0, 400.0, meta_color, meta_max);
     let mut right = if meta.is_empty() { rect.right() - 8.0 } else { meta_rect.left() - 8.0 };
     if check {
-        icons::paint(p, Rect::from_center_size(pos2(right - 6.0, y), Vec2::splat(12.0)), Icon::Check, theme::READY);
+        icons::paint(p, Rect::from_center_size(pos2(right - 6.0, y), Vec2::splat(12.0)), Icon::Check, theme::ready());
         right -= 18.0;
     }
     let weight = if bold { 650.0 } else { 400.0 };
-    theme::text_max(p, pos2(label_x, y), Align2::LEFT_CENTER, name, 14.0, weight, theme::TEXT, right - label_x);
+    theme::text_max(p, pos2(label_x, y), Align2::LEFT_CENTER, name, 14.0, weight, theme::text1(), right - label_x);
     resp
 }
 
@@ -556,10 +556,10 @@ fn folder_row(
     let mut open = v.folders.get(key).copied().unwrap_or(default);
     v.rows.push(Row::Folder(key.to_string(), depth, open));
     let bg = ui.painter().add(egui::Shape::Noop);
-    let r = row(ui, false, depth, Some(open), icon, None, color, name, meta, theme::TEXT3, bold, false, false);
+    let r = row(ui, false, depth, Some(open), icon, None, color, name, meta, theme::text3(), bold, false, false);
     if v.folder.as_deref() == Some(key) {
         // Where the keys are: it looks as if under the pointer.
-        ui.painter().set(bg, egui::epaint::RectShape::filled(r.rect, 8.0, theme::CARD));
+        ui.painter().set(bg, egui::epaint::RectShape::filled(r.rect, 8.0, theme::card()));
         reveal_row(ui, &r);
     }
     if r.clicked() {
@@ -612,9 +612,9 @@ fn drags(ui: &Ui, r: &Response, drag: Drag, icon: Icon, sig: (Color32, Color32),
         let shadow =
             egui::epaint::Shadow { offset: [0, 10], blur: 24, spread: 0, color: Color32::from_black_alpha(140) };
         p.add(shadow.as_shape(rect, 8.0));
-        p.rect(rect, 8.0, theme::CARD, egui::Stroke::new(1.0, theme::LINE), egui::StrokeKind::Inside);
+        p.rect(rect, 8.0, theme::card(), egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
         widgets::paint_tile(&p, Rect::from_min_size(rect.min + vec2(6.0, 5.0), Vec2::splat(22.0)), icon, sig.0, sig.1);
-        p.galley(pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0), g, theme::TEXT);
+        p.galley(pos2(rect.left() + 36.0, rect.center().y - g.size().y / 2.0), g, theme::text1());
     }
 }
 
@@ -659,8 +659,8 @@ fn project_song(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, check: boo
     let open = app.ui.page == Page::Songs && app.ui.open.as_deref() == Some(name);
     let on = open || v.file.as_ref() == Some(&path);
     let shown = if renaming(ui, &path).is_some() { "" } else { name };
-    let sig = (theme::HOVER, theme::TEMPO.text);
-    let r = item(ui, 2, Drag::Song(name.to_string()), Icon::Song, sig, shown, &len, theme::TEXT3, check, on);
+    let sig = (theme::hover(), theme::tempo().text);
+    let r = item(ui, 2, Drag::Song(name.to_string()), Icon::Song, sig, shown, &len, theme::text3(), check, on);
     if let Some((buf, started)) = renaming(ui, &path) {
         rename_field(ui, app, v, &Named::Song(name.to_string()), row_field(&r, 2), buf, started);
         return;
@@ -698,10 +698,10 @@ fn context(ui: &Ui, v: &mut View, rows: Vec<MenuRow>) {
 fn scene_row(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
     let path =
         app.project.root.join("songs").join(app.ui.open.clone().unwrap_or_default()).join(format!("{name}.scene"));
-    let sig = (theme::SCENE.tile, theme::SCENE.color);
+    let sig = (theme::scene().tile, theme::scene().color);
     let on = v.file.as_ref() == Some(&path);
     let shown = if renaming(ui, &path).is_some() { "" } else { name };
-    let r = item(ui, 2, Drag::Scene(name.to_string()), Icon::Scene, sig, shown, "", theme::TEXT3, false, on);
+    let r = item(ui, 2, Drag::Scene(name.to_string()), Icon::Scene, sig, shown, "", theme::text3(), false, on);
     if let Some((buf, started)) = renaming(ui, &path) {
         rename_field(ui, app, v, &Named::Scene(name.to_string()), row_field(&r, 2), buf, started);
         return;
@@ -731,11 +731,13 @@ fn project_clip(ui: &mut Ui, app: &mut App, v: &mut View, rel: &str) {
     let path = app.project.root.join(rel);
     v.rows.push(Row::File(path.clone(), 2));
     let midi = backline_app::is_midi(rel);
-    let (icon, sig, kind) = if midi { (Icon::Midi, theme::MIDI, "MIDI") } else { (Icon::Audio, theme::AUDIO, "Audio") };
+    let (icon, sig, kind) =
+        if midi { (Icon::Midi, theme::midi(), "MIDI") } else { (Icon::Audio, theme::audio(), "Audio") };
     let name = songs::stem(rel);
     let on = v.file.as_ref() == Some(&path);
     let shown = if renaming(ui, &path).is_some() { "" } else { name.as_str() };
-    let r = item(ui, 2, Drag::Clip(rel.to_string()), icon, (sig.tile, sig.color), shown, kind, theme::TEXT3, false, on);
+    let r =
+        item(ui, 2, Drag::Clip(rel.to_string()), icon, (sig.tile, sig.color), shown, kind, theme::text3(), false, on);
     if let Some((buf, started)) = renaming(ui, &path) {
         rename_field(ui, app, v, &Named::Clip(rel.to_string()), row_field(&r, 2), buf, started);
         return;
@@ -782,13 +784,13 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View) {
         Vec::new()
     };
     let name = app.project.name();
-    let (_, open) = folder_row(ui, v, "project", true, 0, Icon::Folder, theme::ACCENT, &name, "Project", true);
+    let (_, open) = folder_row(ui, v, "project", true, 0, Icon::Folder, theme::accent(), &name, "Project", true);
     if open {
         if shows(Filter::Songs) && (f == Filter::All || !song_names.is_empty()) {
             let open_songs = app.ui.page == Page::Setlists || f == Filter::Songs;
             let count = song_names.len().to_string();
             let (r, songs_open) =
-                folder_row(ui, v, "songs", open_songs, 1, Icon::Folder, theme::TEXT2, "Songs", &count, false);
+                folder_row(ui, v, "songs", open_songs, 1, Icon::Folder, theme::text2(), "Songs", &count, false);
             if r.secondary_clicked() {
                 context(ui, v, songs_folder_menu(app));
             }
@@ -799,7 +801,7 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View) {
             }
             if !scenes.is_empty() {
                 let count = scenes.len().to_string();
-                if folder_row(ui, v, "scenes", false, 1, Icon::Folder, theme::TEXT2, "Scenes", &count, false).1 {
+                if folder_row(ui, v, "scenes", false, 1, Icon::Folder, theme::text2(), "Scenes", &count, false).1 {
                     for s in &scenes {
                         scene_row(ui, app, v, s);
                     }
@@ -809,7 +811,7 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View) {
         if shows(Filter::Patches) && (f == Filter::All || !patches.is_empty()) {
             let meta = format!("In the show · {}", patches.len());
             let default = app.ui.page == Page::Instruments;
-            if folder_row(ui, v, "patches", default, 1, Icon::Folder, theme::TEXT2, "Patches", &meta, false).1 {
+            if folder_row(ui, v, "patches", default, 1, Icon::Folder, theme::text2(), "Patches", &meta, false).1 {
                 for n in &patches {
                     project_patch(ui, app, v, n);
                 }
@@ -818,7 +820,7 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View) {
         if shows(Filter::Clips) && (f == Filter::All || !clips.is_empty()) {
             let open_clips = f == Filter::Clips;
             let count = clips.len().to_string();
-            if folder_row(ui, v, "clips", open_clips, 1, Icon::Folder, theme::TEXT2, "Clips", &count, false).1 {
+            if folder_row(ui, v, "clips", open_clips, 1, Icon::Folder, theme::text2(), "Clips", &count, false).1 {
                 for c in &clips {
                     project_clip(ui, app, v, c);
                 }
@@ -835,7 +837,7 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View) {
         let name = dir.file_name().map_or_else(|| dir.display().to_string(), |n| n.to_string_lossy().into_owned());
         let meta = home_relative(&dir);
         let key = dir.display().to_string();
-        let (r, open) = folder_row(ui, v, &key, f != Filter::All, 0, Icon::Folder, theme::TEXT2, &name, &meta, true);
+        let (r, open) = folder_row(ui, v, &key, f != Filter::All, 0, Icon::Folder, theme::text2(), &name, &meta, true);
         if r.secondary_clicked() {
             let rows = vec![
                 row_item(Icon::Reveal, "Show in folder", Cmd::Reveal(dir.clone())).row(),
@@ -888,7 +890,7 @@ fn project_tree(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, depth: usi
         let key = format!("{}/songs", dir.display());
         let count = songs.len().to_string();
         let open = f == Filter::Songs;
-        if folder_row(ui, v, &key, open, depth, Icon::Folder, theme::TEXT2, "Songs", &count, false).1 {
+        if folder_row(ui, v, &key, open, depth, Icon::Folder, theme::text2(), "Songs", &count, false).1 {
             for (name, secs) in &songs {
                 folder_song(ui, app, v, dir, name, *secs, depth + 1);
             }
@@ -899,7 +901,7 @@ fn project_tree(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, depth: usi
         if inner.is_dir() && matches!(f, Filter::All) | (f == kind) && has_match(&inner, kind, q, depth) {
             let key = inner.display().to_string();
             let count = std::fs::read_dir(&inner).map_or(0, |d| d.count()).to_string();
-            if folder_row(ui, v, &key, f == kind, depth, Icon::Folder, theme::TEXT2, title, &count, false).1 {
+            if folder_row(ui, v, &key, f == kind, depth, Icon::Folder, theme::text2(), title, &count, false).1 {
                 library(ui, app, v, &inner, depth + 1, kind, q);
             }
         }
@@ -913,8 +915,8 @@ fn folder_song(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, name: &str,
     let on = v.file.as_ref() == Some(&path);
     let len = secs.map(widgets::clock).unwrap_or_default();
     let drag = Drag::FolderSong(dir.to_path_buf(), name.to_string());
-    let sig = (theme::HOVER, theme::TEMPO.text);
-    let r = item(ui, depth, drag, Icon::Song, sig, name, &len, theme::TEXT3, false, on);
+    let sig = (theme::hover(), theme::tempo().text);
+    let r = item(ui, depth, drag, Icon::Song, sig, name, &len, theme::text3(), false, on);
     if r.double_clicked() {
         open_file(ui.ctx(), app, v, &path);
     } else if r.clicked() {
@@ -957,7 +959,7 @@ fn project_folders(ui: &mut Ui, app: &mut App, v: &mut View, q: &str) {
         }
         let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let key = dir.display().to_string();
-        if folder_row(ui, v, &key, false, 1, Icon::Folder, theme::TEXT2, &name, "", false).1 {
+        if folder_row(ui, v, &key, false, 1, Icon::Folder, theme::text2(), &name, "", false).1 {
             library(ui, app, v, &dir, 2, Filter::Patches, q);
         }
     }
@@ -973,7 +975,7 @@ fn project_patch(ui: &mut Ui, app: &mut App, v: &mut View, n: &str) {
     let editing = v.file.is_none() && v.folder.is_none() && app.ui.preset.as_deref() == Some(n);
     let on = editing || v.file.as_ref() == Some(&path);
     let shown = if renaming(ui, &path).is_some() { "" } else { n };
-    let r = item(ui, 2, Drag::Preset(n.to_string()), icon, (sig.tile, sig.color), shown, "", theme::TEXT3, false, on);
+    let r = item(ui, 2, Drag::Preset(n.to_string()), icon, (sig.tile, sig.color), shown, "", theme::text3(), false, on);
     if let Some((buf, started)) = renaming(ui, &path) {
         rename_field(ui, app, v, &Named::Patch(n.to_string()), row_field(&r, 2), buf, started);
         return;
@@ -1115,7 +1117,7 @@ fn library(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, depth: usize, f
                 continue;
             }
             let key = p.display().to_string();
-            if folder_row(ui, v, &key, false, depth, Icon::Folder, theme::TEXT2, &name, "", false).1 {
+            if folder_row(ui, v, &key, false, depth, Icon::Folder, theme::text2(), &name, "", false).1 {
                 if is_project(&p) {
                     project_tree(ui, app, v, &p, depth + 1, f, q);
                 } else {
@@ -1128,7 +1130,7 @@ fn library(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, depth: usize, f
             }
         } else if backline_devices::sampler::is_library(&name) && matches!(f, Filter::All | Filter::Patches) {
             let key = p.display().to_string();
-            if folder_row(ui, v, &key, false, depth, Icon::Folder, theme::TEXT2, &name, "", false).1 {
+            if folder_row(ui, v, &key, false, depth, Icon::Folder, theme::text2(), &name, "", false).1 {
                 for preset in backline_devices::sampler::in_library(&p) {
                     let shown = preset.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     if hit(&shown) {
@@ -1138,11 +1140,11 @@ fn library(ui: &mut Ui, app: &mut App, v: &mut View, dir: &Path, depth: usize, f
             }
         } else if backline_app::is_clip(&name) && hit(&name) && shows(f, &p, &name) {
             let midi = backline_app::is_midi(&name);
-            let (icon, sig) = if midi { (Icon::Midi, theme::MIDI) } else { (Icon::Audio, theme::AUDIO) };
+            let (icon, sig) = if midi { (Icon::Midi, theme::midi()) } else { (Icon::Audio, theme::audio()) };
             let on = v.file.as_ref() == Some(&p);
             let drag = Drag::Clip(p.to_string_lossy().into_owned());
             v.rows.push(Row::File(p.clone(), depth));
-            let r = item(ui, depth, drag, icon, (sig.tile, sig.color), &name, "", theme::TEXT3, false, on);
+            let r = item(ui, depth, drag, icon, (sig.tile, sig.color), &name, "", theme::text3(), false, on);
             if r.clicked() {
                 select_row(v, &p);
                 play_clip(ui.ctx(), app, v, &p);
@@ -1204,7 +1206,7 @@ fn external_row(
 ) {
     v.rows.push(Row::File(path.to_path_buf(), depth));
     let on = v.file.as_deref() == Some(path);
-    let r = item(ui, depth, drag, icon, (sig.tile, sig.color), &stem(path), meta, theme::TEXT3, false, on);
+    let r = item(ui, depth, drag, icon, (sig.tile, sig.color), &stem(path), meta, theme::text3(), false, on);
     let copy = r.double_clicked();
     if r.clicked() && !copy {
         land(ui.ctx(), app, v, path);
@@ -1296,13 +1298,13 @@ fn rename_field(ui: &mut Ui, app: &mut App, v: &mut View, what: &Named, at: Rect
     let taken = new != old && what.taken(app, &new);
     let bad = taken || !backline_model::valid_name(&new);
     let field = egui::TextEdit::singleline(&mut buf)
-        .frame(Frame::new().fill(theme::FIELD).corner_radius(6).inner_margin(Margin::symmetric(5, 3)))
+        .frame(Frame::new().fill(theme::field()).corner_radius(6).inner_margin(Margin::symmetric(5, 3)))
         .font(egui::FontId::proportional(14.0));
     let r = widgets::region(ui, at, |ui| ui.add_sized(at.size(), field));
     ui.painter().rect_stroke(
         r.rect,
         6.0,
-        egui::Stroke::new(1.0, if bad { theme::PROBLEM } else { theme::ACCENT }),
+        egui::Stroke::new(1.0, if bad { theme::problem() } else { theme::accent() }),
         egui::StrokeKind::Inside,
     );
     if taken {
@@ -1384,7 +1386,7 @@ fn preset_row(ui: &mut Ui, app: &mut App, v: &mut View, depth: usize, path: &Pat
     if backline_devices::sampler::locked(path) {
         v.rows.push(Row::File(path.to_path_buf(), depth));
         let on = v.file.as_deref() == Some(path);
-        let (name, sig) = (stem(path), theme::INSTRUMENT);
+        let (name, sig) = (stem(path), theme::instrument());
         let r = row(
             ui,
             true,
@@ -1392,10 +1394,10 @@ fn preset_row(ui: &mut Ui, app: &mut App, v: &mut View, depth: usize, path: &Pat
             None,
             Icon::Lock,
             Some(sig.tile),
-            theme::TEXT3,
+            theme::text3(),
             &name,
             "Locked",
-            theme::TEXT3,
+            theme::text3(),
             false,
             false,
             on,
@@ -1414,7 +1416,7 @@ fn preset_row(ui: &mut Ui, app: &mut App, v: &mut View, depth: usize, path: &Pat
         },
         _ => String::new(),
     };
-    external_row(ui, app, v, depth, path, Drag::Device(id), Icon::Keyboard, theme::INSTRUMENT, &meta);
+    external_row(ui, app, v, depth, path, Drag::Device(id), Icon::Keyboard, theme::instrument(), &meta);
 }
 
 /// What the browser plays when a file is clicked: a patch of the show through its own instance
@@ -1645,7 +1647,7 @@ fn devices(ui: &mut Ui, app: &mut App, v: &mut View) {
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             ui.add_space(8.0);
-            ui.label(theme::t(title, 12.5, 600.0).color(theme::TEXT3));
+            ui.label(theme::t(title, 12.5, 600.0).color(theme::text3()));
         });
         ui.add_space(4.0);
         let sig = theme::kind(Some(kind));
@@ -1660,7 +1662,7 @@ fn devices(ui: &mut Ui, app: &mut App, v: &mut View) {
             resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &e.name));
             let p = ui.painter();
             if resp.hovered() {
-                p.rect_filled(rect, 8.0, theme::CARD);
+                p.rect_filled(rect, 8.0, theme::card());
             }
             let tile = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 13.0), Vec2::splat(26.0));
             widgets::paint_tile(p, tile, icon, sig.tile, sig.color);
@@ -1671,10 +1673,10 @@ fn devices(ui: &mut Ui, app: &mut App, v: &mut View) {
                 tag,
                 11.5,
                 400.0,
-                theme::TEXT3,
+                theme::text3(),
             );
             let at = pos2(tile.right() + 10.0, rect.center().y);
-            theme::text_max(p, at, Align2::LEFT_CENTER, &e.name, 13.5, 400.0, theme::TEXT, t.left() - at.x - 8.0);
+            theme::text_max(p, at, Align2::LEFT_CENTER, &e.name, 13.5, 400.0, theme::text1(), t.left() - at.x - 8.0);
             drags(ui, &resp, Drag::Device(e.id.clone()), icon, (sig.tile, sig.color), &e.name);
             // A double-click (or the menu) makes a patch of it.
             if resp.secondary_clicked() {
