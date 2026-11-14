@@ -16,6 +16,7 @@ presets/<name>.json are device chains (instruments: MIDI in, audio out; MIDI eff
 `preset` references; `chain` patch blocks, copies of a patch's chain) plus `controls` that map musician-facing knobs to device params, bound to a virtual surface element. \
 songs/<song>/song.json is the song's main timeline of blocks (preset, audio, midi, tempo, scene); \
 songs/<song>/<scene>.scene.json are reusable scenes. Time is in beats (quarter notes). Clips name a patch and an output. \
+Clips in songs/<song>/ belong to that song alone; clips in clips/ any song may play. \
 To edit: read_file, then write_file the whole document (validated and applied live); a .mid file reads and writes as {{\"notes\": [...]}}. \
 edit_timeline does what the song editor's menus do (split, cut time, scenes). describe_device gives param ids and \
 ranges; set_param tweaks one param audibly; play_notes lets the musician hear a preset. get_state shows what the musician \

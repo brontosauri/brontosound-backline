@@ -18,11 +18,17 @@ struct Seen {
     heard: Option<u8>,
     spot: Option<f64>,
     x: f32,
+    zoom: f32,
     cursor: CursorIcon,
+    /// The MIDI clip editor's time selection, zoom and scroll.
+    range: Option<(f64, f64)>,
+    clip_view: (f32, f32),
 }
 
 thread_local! {
     static SEEN: Cell<Seen> = Cell::default();
+    /// The file selected in Files.
+    static FILE: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Where the lanes start on a 1400 wide window with Files open, and how they measure.
@@ -58,9 +64,11 @@ fn setup(test: &str, song: Option<&str>, touch: bool) -> (Shared, Harness<'stati
     let mut h = builder.with_accessibility_check(false).build_ui(move |ui| {
         crate::install(ui.ctx());
         shell.ui(ui);
-        let (tl, heard) = (&shell.view.tl, shell.view.midi.heard());
+        let (tl, heard, range) = (&shell.view.tl, shell.view.midi.heard(), shell.view.midi.range());
         let cursor = ui.ctx().output(|o| o.cursor_icon);
-        SEEN.set(Seen { heard, spot: tl.spot.map(|s| s.beat), x: tl.x, cursor });
+        let clip_view = shell.view.midi.view();
+        SEEN.set(Seen { heard, spot: tl.spot.map(|s| s.beat), x: tl.x, zoom: tl.zoom, cursor, range, clip_view });
+        FILE.set(shell.view.file.clone());
     });
     h.run_steps(4);
     (app, h)
@@ -376,15 +384,8 @@ fn files_menu_renames_and_deletes_songs() {
 fn touch_tap_selects_a_second_tap_offers_actions_long_press_opens_the_menu() {
     let (app, mut h) = setup("touch", Some("Night Drive"), true);
     let lane = 84.0;
-    let at = pos2(beat_x(20.0), TOP + RULER + 3.0 * lane + lane / 2.0);
-    click(&mut h, at);
-    assert_eq!(blocks(&app).len(), 1);
-    click(&mut h, at);
-    assert!(has(&h, "Delete") && has(&h, "Split"), "quick actions");
-    pick(&mut h, "Duplicate");
-    assert_eq!(blocks(&app).len(), 1);
-    // A hold.
-    let spot = pos2(beat_x(30.0), TOP + RULER + 4.0 * lane + lane / 2.0);
+    // A hold, on an empty stretch of lane 2.
+    let spot = pos2(beat_x(30.0), TOP + RULER + 2.0 * lane + lane / 2.0);
     h.hover_at(spot);
     h.run_steps(1);
     h.drag_at(spot);
@@ -392,6 +393,15 @@ fn touch_tap_selects_a_second_tap_offers_actions_long_press_opens_the_menu() {
     assert!(has(&h, "Add tempo change"), "a long-press is a right-click");
     h.drop_at(spot);
     h.run_steps(3);
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    let at = pos2(beat_x(20.0), TOP + RULER + 3.0 * lane + lane / 2.0);
+    click(&mut h, at);
+    assert_eq!(blocks(&app).len(), 1);
+    click(&mut h, at);
+    assert!(has(&h, "Delete") && has(&h, "Split"), "quick actions");
+    pick(&mut h, "Duplicate");
+    assert_eq!(blocks(&app).len(), 1);
+    assert!(SEEN.get().x > 0.0, "the view goes to the copy, past the edge");
 }
 
 #[test]
@@ -679,7 +689,7 @@ fn clips_in_files_preview_on_click_and_stop_on_the_next() {
     click(&mut h, row);
     assert!(has(&h, "Playing"));
     click(&mut h, row);
-    assert!(has(&h, "Nothing playing"), "the next click stops it");
+    assert!(!has(&h, "Playing"), "the next click stops it");
     let row = file_row(&h, "chords.mid").center();
     click(&mut h, row);
     assert!(has(&h, "Playing"));
@@ -710,12 +720,16 @@ fn a_long_patch_name_stays_inside_the_editor() {
 #[test]
 fn the_patch_box_opens_a_menu_and_swaps() {
     let (app, mut h) = setup("patch_box", Some("Night Drive"), false);
+    // Files would show the patches too.
+    key(&mut h, Modifiers::COMMAND | Modifiers::ALT, Key::B);
     let change = BlockKind::Preset(PresetBlock { name: "Piano + Lead".into(), ..Default::default() });
     with_blocks(&app, &mut h, vec![Block::new(0, 8.0, 0.0, change)]);
     click(&mut h, pos2(beat_x(8.0) + 20.0, lane_y(0.0) - 20.0));
     assert_eq!(blocks(&app), [0]);
     assert!(!has(&h, "Replace Piano + Lead"));
-    let card = h.query_all_by_label("Piano + Lead").map(|n| n.rect()).find(|r| r.height() > 30.0).unwrap();
+    // Files selects the patch too: the card is the one left of it.
+    let card = h.query_all_by_label("Piano + Lead").map(|n| n.rect()).find(|r| r.height() > 30.0 && r.right() < 1000.0);
+    let card = card.unwrap();
     let body = card.center() + vec2(0.0, 30.0);
     click(&mut h, body);
     assert!(!has(&h, "Remove"), "a left click opens nothing");
@@ -727,9 +741,280 @@ fn the_patch_box_opens_a_menu_and_swaps() {
     pick(&mut h, "Stage Piano");
     let s = song(&app);
     assert!(matches!(&s.main.blocks.first().unwrap().kind, BlockKind::Preset(p) if p.name == "Stage Piano"));
-    let title = h.query_all_by_label("Stage Piano").map(|n| n.rect()).find(|r| r.height() > 30.0).unwrap();
+    let title = h.query_all_by_label("Stage Piano").map(|n| n.rect()).find(|r| r.height() > 30.0 && r.right() < 1000.0);
+    let title = title.unwrap();
     click(&mut h, title.center());
     pick(&mut h, "Juno Pad");
     let s = song(&app);
     assert!(matches!(&s.main.blocks.first().unwrap().kind, BlockKind::Preset(p) if p.name == "Juno Pad"));
+}
+
+fn playhead(app: &Shared) -> f64 {
+    app.lock().unwrap().engine.shared().beat()
+}
+
+#[test]
+fn each_timeline_keeps_its_zoom() {
+    let (_, mut h) = setup("views", Some("Night Drive"), false);
+    key(&mut h, Modifiers::NONE, Key::Equals);
+    assert_eq!(SEEN.get().zoom, 15.0);
+    key(&mut h, Modifiers::COMMAND, Key::PageDown);
+    assert_eq!(SEEN.get().zoom, 12.0, "a scene seen first starts as a song does");
+    key(&mut h, Modifiers::COMMAND, Key::PageUp);
+    assert_eq!(SEEN.get().zoom, 15.0);
+}
+
+#[test]
+fn arrows_move_the_playhead_once_the_ruler_was_clicked() {
+    let (app, mut h) = setup("arrows", Some("Night Drive"), false);
+    let fill = pos2(beat_x(64.0) + 20.0, lane_y(2.0));
+    click(&mut h, fill);
+    assert_eq!(blocks(&app), [6]);
+    click(&mut h, pos2(beat_x(8.0), TOP + 10.0));
+    settle(&mut h);
+    assert_eq!(playhead(&app), 8.0);
+    key(&mut h, Modifiers::NONE, Key::ArrowRight);
+    settle(&mut h);
+    assert_eq!(playhead(&app), 9.0);
+    key(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    key(&mut h, Modifiers::NONE, Key::ArrowLeft);
+    settle(&mut h);
+    assert_eq!(playhead(&app), 7.0);
+    assert_eq!(song(&app).main.blocks[6].at, 64.0, "the block stays");
+    click(&mut h, fill);
+    key(&mut h, Modifiers::NONE, Key::ArrowRight);
+    assert_eq!(song(&app).main.blocks[6].at, 65.0, "a block clicked last moves");
+}
+
+#[test]
+fn stopping_goes_back_to_where_play_started() {
+    let (app, mut h) = setup("last_start", Some("Night Drive"), false);
+    click(&mut h, pos2(beat_x(8.0), TOP + 10.0));
+    key(&mut h, Modifiers::NONE, Key::Space);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    h.run_steps(2);
+    assert!(playhead(&app) > 8.0);
+    key(&mut h, Modifiers::NONE, Key::Space);
+    settle(&mut h);
+    assert_eq!(playhead(&app), 8.0);
+}
+
+#[test]
+fn a_shift_drag_copies() {
+    let (app, mut h) = setup("shift_copy", Some("Night Drive"), false);
+    let n = song(&app).main.blocks.len();
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    drag(&mut h, pos2(beat_x(64.0) + 20.0, lane_y(2.0)), pos2(beat_x(72.0) + 20.0, lane_y(2.0)));
+    h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(2);
+    let s = song(&app);
+    assert_eq!(s.main.blocks.len(), n + 1);
+    assert_eq!((s.main.blocks[6].at, s.main.blocks[n].at), (64.0, 72.0));
+    assert_eq!(blocks(&app), [n], "the copy is selected");
+}
+
+#[test]
+fn duplicate_unique_gives_the_copy_notes_of_its_own() {
+    let (app, mut h) = setup("unique", Some("Night Drive"), false);
+    let fill = pos2(beat_x(64.0) + 20.0, lane_y(2.0));
+    menu(&mut h, fill);
+    assert!(has(&h, "Duplicate linked") && has(&h, "Make unique"));
+    pick(&mut h, "Duplicate unique");
+    let s = song(&app);
+    let file = |i: usize| match &s.main.blocks[i].kind {
+        BlockKind::Midi(m) => m.file.clone(),
+        _ => String::new(),
+    };
+    assert_eq!(file(6), "clips/fill.mid");
+    assert_eq!(file(8), "songs/Night Drive/fill.mid", "a copy in the song's folder");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    h.run_steps(3);
+    assert_eq!(song(&app).main.blocks.len(), 8, "one undo step");
+}
+
+#[test]
+fn a_new_scene_has_its_name_selected() {
+    let (app, mut h) = setup("scene_name", Some("Night Drive"), false);
+    pick(&mut h, "New scene");
+    h.event(egui::Event::Text("BRIDGE".into()));
+    h.run_steps(2);
+    key(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(song(&app).scenes.contains_key("BRIDGE"), "{:?}", song(&app).scenes.keys().collect::<Vec<_>>());
+}
+
+#[test]
+fn files_follows_the_selection() {
+    let (app, mut h) = setup("follow", Some("Night Drive"), false);
+    let root = app.lock().unwrap().project.root.clone();
+    click(&mut h, pos2(beat_x(64.0) + 20.0, lane_y(2.0)));
+    assert_eq!(FILE.with_borrow(Clone::clone), Some(root.join("clips/fill.mid")));
+    key(&mut h, Modifiers::NONE, Key::Escape);
+    assert_eq!(FILE.with_borrow(Clone::clone), None);
+    menu(&mut h, pos2(beat_x(40.0), lane_y(4.0)));
+    pick(&mut h, "Add MIDI clip");
+    assert_eq!(FILE.with_borrow(Clone::clone), Some(root.join("songs/Night Drive/MIDI clip.mid")));
+    assert!(has(&h, "MIDI clip.mid"), "its song shows it");
+}
+
+#[test]
+fn a_clip_of_another_song_comes_in_as_a_copy() {
+    let (app, mut h) = setup("adopt", Some("Night Drive"), false);
+    {
+        let mut a = app.lock().unwrap();
+        let rel = a.new_midi_clip("Opening");
+        let midi = MidiBlock { file: rel, ..Default::default() };
+        a.project.songs.get_mut("Opening").unwrap().main.blocks.push(Block::new(3, 0.0, 4.0, BlockKind::Midi(midi)));
+        a.commit("Test");
+    }
+    h.run_steps(2);
+    let folder = file_row(&h, "Songs").center();
+    click(&mut h, folder);
+    let song_row = file_row(&h, "Opening");
+    click(&mut h, pos2(song_row.left() + 45.0, song_row.center().y));
+    let clip = file_row(&h, "MIDI clip.mid");
+    drag(&mut h, clip.center(), pos2(beat_x(40.0), lane_y(4.0)));
+    assert!(has(&h, "Copy into Night Drive?"));
+    pick(&mut h, "Make a copy");
+    let s = song(&app);
+    let last = s.main.blocks.last().unwrap();
+    assert!(matches!(&last.kind, BlockKind::Midi(m) if m.file == "songs/Night Drive/MIDI clip.mid"));
+}
+
+#[test]
+fn the_clip_editor_selects_time_on_its_ruler_and_moves_the_playhead() {
+    let (app, mut h) = setup("clip_range", Some("Opening"), false);
+    let rel = "clips/chords.mid";
+    click(&mut h, pos2(beat_x(4.0), lane_y(2.0)));
+    let notes = |app: &Shared| app.lock().unwrap().project.notes.get(rel).map_or(0, Vec::len);
+    assert_eq!(notes(&app), 12);
+    let draw = h.get_by_label("Draw").rect();
+    let ruler = draw.center().y + 37.0;
+    let left = draw.left() - 12.0 + 44.0;
+    // The clip, 8 beats, fills the width.
+    let width = 1400.0 - 16.0 - 340.0 - 16.0 - 1.0 - left;
+    let x = |beat: f32| left + beat * width / 8.0;
+    click(&mut h, pos2(x(2.0), ruler));
+    settle(&mut h);
+    assert_eq!(playhead(&app), 2.0, "the song's playhead");
+    drag(&mut h, pos2(x(4.0), ruler), pos2(x(8.0), ruler));
+    assert_eq!(SEEN.get().range, Some((4.0, 8.0)));
+    key(&mut h, Modifiers::NONE, Key::Delete);
+    assert!(notes(&app) < 12, "the time's notes go");
+    key(&mut h, Modifiers::COMMAND, Key::Z);
+    drag(&mut h, pos2(x(2.0), ruler), pos2(x(6.0), ruler));
+    key(&mut h, Modifiers::COMMAND, Key::E);
+    let s = song(&app);
+    let cuts: Vec<(f64, f64)> =
+        s.main.blocks.iter().filter(|b| matches!(b.kind, BlockKind::Midi(_))).map(|b| (b.at, b.len)).collect();
+    assert_eq!(cuts, [(0.0, 2.0), (2.0, 4.0), (6.0, 2.0)], "split at the edges");
+}
+
+#[test]
+fn notes_copied_paste_into_another_clip() {
+    let (app, mut h) = setup("note_paste", Some("Opening"), false);
+    let other = app.lock().unwrap().new_midi_clip("Opening");
+    let mut b = song(&app).main.blocks;
+    b.push(Block::new(3, 8.0, 4.0, BlockKind::Midi(MidiBlock { file: other.clone(), ..Default::default() })));
+    with_blocks(&app, &mut h, b);
+    click(&mut h, pos2(beat_x(4.0), lane_y(2.0)));
+    let draw = h.get_by_label("Draw").rect();
+    let notes = pos2(draw.right() + 400.0, draw.bottom() + 150.0);
+    click(&mut h, notes);
+    key(&mut h, Modifiers::COMMAND, Key::A);
+    key(&mut h, Modifiers::COMMAND, Key::C);
+    click(&mut h, pos2(beat_x(10.0), lane_y(3.0)));
+    click(&mut h, notes);
+    key(&mut h, Modifiers::COMMAND, Key::V);
+    assert_eq!(app.lock().unwrap().project.notes.get(&other).map(Vec::len), Some(12));
+}
+
+#[test]
+fn a_clip_is_renamed_from_its_title() {
+    let (app, mut h) = setup("clip_rename", Some("Opening"), false);
+    click(&mut h, pos2(beat_x(4.0), lane_y(2.0)));
+    let title = h.query_all_by_label("chords.mid").map(|n| n.rect()).find(|r| r.right() < 1000.0).unwrap();
+    click(&mut h, title.center());
+    h.event(egui::Event::Text("Pads".into()));
+    h.run_steps(2);
+    key(&mut h, Modifiers::NONE, Key::Enter);
+    let s = song(&app);
+    assert!(s.main.blocks.iter().any(|b| matches!(&b.kind, BlockKind::Midi(m) if m.file == "clips/Pads.mid")));
+    assert!(app.lock().unwrap().project.root.join("clips/Pads.mid").exists());
+}
+
+#[test]
+fn the_clip_editor_zooms_around_the_pointer() {
+    let (_, mut h) = setup("clip_zoom", Some("Opening"), false);
+    click(&mut h, pos2(beat_x(4.0), lane_y(2.0)));
+    let draw = h.get_by_label("Draw").rect();
+    let left = draw.left() - 12.0 + 44.0;
+    let at = pos2(left + 300.0, draw.bottom() + 150.0);
+    h.hover_at(at);
+    h.run_steps(2);
+    let (z0, x0) = SEEN.get().clip_view;
+    h.event(egui::Event::Zoom(2.0));
+    h.run_steps(2);
+    let (z1, x1) = SEEN.get().clip_view;
+    assert_eq!(z1, z0 * 2.0);
+    // The beat under the pointer stays there.
+    assert!(((at.x - left + x0) / z0 - (at.x - left + x1) / z1).abs() < 0.5, "{x0} {x1}");
+}
+
+#[test]
+fn files_says_where_a_clip_plays_and_goes_there() {
+    let (app, mut h) = setup("uses", Some("Night Drive"), false);
+    let folder = file_row(&h, "Clips").center();
+    click(&mut h, folder);
+    let riser = file_row(&h, "riser.wav").center();
+    click(&mut h, riser);
+    assert!(has(&h, "Night Drive · VERSE · bar 4"));
+    pick(&mut h, "Night Drive · VERSE · bar 4");
+    let a = app.lock().unwrap();
+    assert_eq!((a.ui.scene.as_deref(), a.ui.blocks.as_slice()), (Some("VERSE"), [2].as_slice()));
+}
+
+#[test]
+fn a_long_list_of_places_ends_in_more() {
+    let (app, mut h) = setup("uses_more", Some("Night Drive"), false);
+    let fill = |at: f64| {
+        Block::new(0, at, 4.0, BlockKind::Midi(MidiBlock { file: "clips/fill.mid".into(), ..Default::default() }))
+    };
+    with_blocks(&app, &mut h, (0..5).map(|k| fill(f64::from(k) * 8.0)).collect());
+    let folder = file_row(&h, "Clips").center();
+    click(&mut h, folder);
+    let row = file_row(&h, "fill.mid").center();
+    click(&mut h, row);
+    assert!(has(&h, "Night Drive · bar 5") && !has(&h, "Night Drive · bar 7"));
+    pick(&mut h, "2 more");
+    assert!(has(&h, "Night Drive · bar 9"));
+    pick(&mut h, "Less");
+    assert!(!has(&h, "Night Drive · bar 9"));
+}
+
+#[test]
+fn a_clip_no_block_plays_is_unused() {
+    let (app, mut h) = setup("unused", Some("Night Drive"), false);
+    let rel = app.lock().unwrap().new_midi_clip("Night Drive");
+    assert!(!app.lock().unwrap().used_clips().contains(&rel));
+    let folder = file_row(&h, "Songs").center();
+    click(&mut h, folder);
+    let song_row = file_row(&h, "Night Drive");
+    click(&mut h, pos2(song_row.left() + 45.0, song_row.center().y));
+    let clip = file_row(&h, "MIDI clip.mid").center();
+    click(&mut h, clip);
+    assert!(has(&h, "Unused") && !has(&h, "Used in"));
+}
+
+#[test]
+fn the_live_page_switches_light_and_dark_too() {
+    let (app, mut h) = setup("live_light", Some("Night Drive"), false);
+    app.lock().unwrap().set_page(Page::Stage);
+    h.run_steps(3);
+    pick(&mut h, "Light mode");
+    let a = app.lock().unwrap();
+    assert!(a.settings.light);
+    assert_eq!(a.ui.page, Page::Stage, "the show goes on");
+    drop(a);
+    pick(&mut h, "Dark mode");
+    assert!(!app.lock().unwrap().settings.light);
 }

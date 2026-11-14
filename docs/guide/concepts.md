@@ -64,7 +64,8 @@ Alesis, channel 1). `All` means every MIDI input. Projects use names only, so th
 - **Audio clip**, **MIDI clip**: a file played through one patch, or None, to an output. Chains
   of effects are built as patches. Clips can loop, and start anywhere in their file (*offset*).
   Audio clips fade, reverse, and shift pitch; warped, they follow the song's tempo. Notes live in
-  the `.mid` file: clips sharing a file share its notes until one is made unique.
+  the `.mid` file: clips sharing a file share its notes until one is made unique. A song's folder
+  holds the clips only it plays; `clips/` those any song plays.
 - **Tempo**: bpm and time signature. One point is an instant change, a flag; more points move the
   tempo along a curve, a block. Any lane, and inside scenes. A change holds until the next one;
   before the first, 120 bpm 4/4. Two changes may not share time ([rules](song-editor.md#tempo)).
@@ -81,4 +82,4 @@ scene plays it alone, at the song's tempo where it is first used.
 **Setlist**: songs in show order. The default one opens with the project. **Stage mode** plays
 the setlist with big, simple controls. Clicking its song map moves the playhead there; while
 playing, the move waits for the next beat, bar or scene (*snap*) so the band stays in time. Lock
-makes the song map ignore clicks.
+makes the song map ignore clicks. Its sun or moon switches light and dark mode, as on every page.

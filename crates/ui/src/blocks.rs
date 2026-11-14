@@ -39,6 +39,56 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, services: &Servic
     }
 }
 
+/// The least height of the editor: the head and what a clip's editor needs.
+pub(crate) fn least(touch: bool) -> f32 {
+    // Touch makes the head's buttons taller.
+    HEAD + midi::LEAST.max(audio::LEAST) + if touch { 16.0 } else { 4.0 }
+}
+
+/// The head's height: a title line with its tile.
+const HEAD: f32 = 12.0 + 32.0 + 12.0 + 1.0;
+
+/// Draws `add` at least `least` tall: in a panel lower than that, it scrolls.
+fn tall(ui: &mut Ui, body: f32, least: f32, add: impl FnOnce(&mut Ui, f32)) {
+    if body >= least {
+        add(ui, body);
+        return;
+    }
+    egui::ScrollArea::vertical().id_salt("block_tall").max_height(body).auto_shrink([false, true]).show(ui, |ui| {
+        add(ui, least);
+    });
+}
+
+/// A clip's title: a click, or Rename, makes its name a field. The file is renamed, so every block
+/// playing it follows. Returns whether it was.
+fn clip_title(ui: &mut Ui, app: &mut App, icon: Icon, sig: (Color32, Color32), file: &str, sub: &str) -> bool {
+    widgets::tile(ui, icon, sig.0, sig.1, 32.0);
+    let name = actions::file_stem(file);
+    let mut renamed = false;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_max_width((ui.available_width() - 300.0).max(120.0));
+        match widgets::title_field(ui, "clip", &name, 16.0) {
+            Some(Some(new)) => {
+                let ext = std::path::Path::new(file).extension().map(|e| e.to_string_lossy().into_owned());
+                let full = ext.map_or_else(|| new.clone(), |e| format!("{new}.{e}"));
+                app.message = app.rename_clip(file, &full).err();
+                renamed = true;
+            }
+            Some(None) => {}
+            None => {
+                let label = egui::Label::new(theme::t(stem(file), 16.0, 650.0)).truncate().sense(Sense::click());
+                let r = ui.add(label).on_hover_cursor(egui::CursorIcon::Text);
+                if r.clicked() {
+                    widgets::start_rename(ui.ctx(), "clip", &name);
+                }
+            }
+        }
+        ui.add(egui::Label::new(theme::t(sub, 13.0, 400.0).color(theme::text2())).truncate());
+    });
+    renamed
+}
+
 /// A title line with a tile.
 fn title(ui: &mut Ui, icon: Icon, sig: (Color32, Color32), title: &str, sub: &str) {
     widgets::tile(ui, icon, sig.0, sig.1, 32.0);
@@ -95,6 +145,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
     let Some(mut b) = actions::timeline(app).and_then(|t| t.blocks.get(i)).cloned() else { return };
     let before = b.clone();
     let mut cmd = None;
+    let mut renamed = false;
     match &b.kind {
         BlockKind::Audio(a) => {
             let map = songs::tempo_map(app);
@@ -105,7 +156,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
             let sub = format!("Audio clip · {} · {}", bars(app, song, &b), widgets::clock(secs));
             let sig = theme::audio();
             head(ui, |ui| {
-                title(ui, Icon::Audio, (sig.tile, sig.color), &stem(&a.file), &sub);
+                renamed = clip_title(ui, app, Icon::Audio, (sig.tile, sig.color), &a.file, &sub);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     more(ui, app, v);
@@ -131,7 +182,7 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
             let also = also_plays(app, song, &m.file);
             let sig = theme::midi();
             head(ui, |ui| {
-                title(ui, Icon::Midi, (sig.tile, sig.color), &stem(&m.file), &sub);
+                renamed = clip_title(ui, app, Icon::Midi, (sig.tile, sig.color), &m.file, &sub);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     more(ui, app, v);
@@ -195,6 +246,9 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
             });
         }
     }
+    if renamed {
+        return;
+    }
     let body = (ui.max_rect().top() + height - 4.0 - ui.cursor().top()).max(40.0);
     let padded = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
         egui::ScrollArea::vertical().id_salt("block_body").max_height(body).auto_shrink([false, true]).show(ui, |ui| {
@@ -205,8 +259,8 @@ fn one(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, song: &str
         });
     };
     match &mut b.kind {
-        BlockKind::Audio(_) => audio::editor(ui, app, v, song, &mut b, body),
-        BlockKind::Midi(_) => midi::editor(ui, app, v, &mut b, body),
+        BlockKind::Audio(_) => tall(ui, body, audio::LEAST, |ui, h| audio::editor(ui, app, v, song, &mut b, h)),
+        BlockKind::Midi(_) => tall(ui, body, midi::LEAST, |ui, h| midi::editor(ui, app, v, &mut b, i, h)),
         BlockKind::Preset(pb) => {
             let pb = &mut *pb;
             padded(ui, &mut |ui| patch_change(ui, app, v, pb));

@@ -36,10 +36,33 @@ pub fn valid_name(name: &str) -> bool {
         && !name.chars().any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') || c.is_control())
 }
 
+/// The song whose folder holds clip `rel` (project-relative): only that song plays it. `None`: a
+/// clip any song can play, like those in `clips/`.
+pub fn clip_song(rel: &str) -> Option<&str> {
+    let (song, file) = rel.strip_prefix("songs/")?.split_once('/')?;
+    (!song.is_empty() && !file.is_empty()).then_some(song)
+}
+
+/// The folder of song `name`, project-relative.
+pub fn song_dir(name: &str) -> String {
+    format!("songs/{name}")
+}
+
 /// The first of `base`, `base 2`, `base 3`... that `taken` rejects.
 pub fn unique_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     if !taken(base) {
         return base.to_string();
     }
     (2..).map(|i| format!("{base} {i}")).find(|n| !taken(n)).unwrap_or_else(|| base.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_clip_in_a_song_folder_is_that_songs() {
+        assert_eq!(super::clip_song("songs/Night Drive/riser.wav"), Some("Night Drive"));
+        assert_eq!(super::clip_song("songs/Night Drive/takes/a.wav"), Some("Night Drive"));
+        assert_eq!(super::clip_song("clips/riser.wav"), None);
+        assert_eq!(super::clip_song("songs/riser.wav"), None);
+    }
 }

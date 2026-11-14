@@ -11,10 +11,14 @@ project.json                     {"default_setlist": "Tonight", "patches": ["Sta
 presets/<name>.json              Preset
 songs/<song>/song.json           the song's main scene (Timeline)
 songs/<song>/<scene>.scene.json  a scene (Timeline)
+songs/<song>/...                 clips only that song plays
 setlists/<name>.json             {"songs": ["Opening", "Night Drive"]}
 surfaces/<name>.json             custom Surface
-clips/...                        by convention
+clips/...                        clips any song plays
 ```
+
+Renaming a song moves the clips of its folder; duplicating it copies them. Deleting it leaves them
+on disk, so undo finds them.
 
 Missing fields take their defaults. Types: `crates/model/src`.
 

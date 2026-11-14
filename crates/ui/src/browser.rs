@@ -100,7 +100,9 @@ fn panel(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, footer: 
                 chips(ui, app, v, services);
             }
         });
-        let foot = if matches!(footer, Footer::Preview) { 84.0 } else { 44.0 };
+        // The footer grows with what it lists: as tall as it was last frame.
+        let foot_id = egui::Id::unique("files_foot");
+        let foot = ui.data(|d| d.get_temp::<f32>(foot_id)).unwrap_or(84.0);
         let list = (ui.available_height() - foot).max(80.0);
         ui.allocate_ui(vec2(ui.available_width(), list), |ui| {
             let salt = (v.page(), "files");
@@ -118,14 +120,19 @@ fn panel(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services, footer: 
         });
         let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
         ui.painter().rect_filled(line, 0.0, theme::edge());
-        Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| match footer {
+        let shown = Frame::new().inner_margin(Margin::symmetric(16, 10)).show(ui, |ui| match footer {
             Footer::NewSong => {
                 if widgets::button(ui, Look::Ghost, Some(Icon::Plus), "New song", 28.0).clicked() {
                     songs::new_song(app, ui.ctx());
                 }
             }
-            Footer::Preview => preview_footer(ui, v),
+            Footer::Preview => preview_footer(ui, app, v),
         });
+        let tall = shown.response.rect.height() + 1.0;
+        if (tall - foot).abs() > 0.5 {
+            ui.data_mut(|d| d.insert_temp(foot_id, tall));
+            ui.ctx().request_repaint();
+        }
     });
 }
 
@@ -184,22 +191,29 @@ fn over_page(ctx: &egui::Context, app: &mut App, v: &mut View, services: &Servic
     }
 }
 
-/// What the preview plays, then the switch that turns previews on.
-fn preview_footer(ui: &mut Ui, v: &mut View) {
+/// What the preview plays, or the clip of the project selected and where it plays; then the switch
+/// that turns previews on.
+fn preview_footer(ui: &mut Ui, app: &mut App, v: &mut View) {
     ui.spacing_mut().item_spacing.y = 8.0;
+    let root = app.project.root.clone();
+    let clip = v.file.clone().filter(|f| !root.as_os_str().is_empty() && backline_app::is_clip(&f.to_string_lossy()));
+    let rel = clip.as_ref().and_then(|f| f.strip_prefix(&root).ok()).map(|r| r.to_string_lossy().replace('\\', "/"));
+    let playing = v.preview.as_ref().filter(|p| rel.is_none() || p.clip == clip);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        let (name, status) = match &v.preview {
-            Some(p) => {
+        let (name, status) = match (playing, &rel) {
+            (Some(p), _) => {
                 let status = match p.loaded() {
                     Some(f) if p.from.is_none() => format!("Loading {:.0}%", f * 100.0),
                     _ => "Playing".into(),
                 };
                 (p.name.clone(), status)
             }
-            None => ("Nothing playing".into(), String::new()),
+            (None, Some(r)) => (songs::stem(r), String::new()),
+            (None, None) => ("Nothing playing".into(), String::new()),
         };
-        let (icon, sig) = match v.preview.as_ref().and_then(|p| p.clip.as_ref()) {
+        let shown = playing.and_then(|p| p.clip.clone()).or(clip.clone().filter(|_| rel.is_some()));
+        let (icon, sig) = match shown {
             Some(c) if backline_app::is_midi(&c.to_string_lossy()) => (Icon::Midi, theme::midi()),
             Some(_) => (Icon::Audio, theme::audio()),
             None => (Icon::Keyboard, theme::instrument()),
@@ -213,6 +227,9 @@ fn preview_footer(ui: &mut Ui, v: &mut View) {
             }
         });
     });
+    if let (Some(rel), Some(path)) = (rel, clip) {
+        uses(ui, app, v, &rel, &path);
+    }
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let mut on = v.preview_on;
@@ -221,6 +238,102 @@ fn preview_footer(ui: &mut Ui, v: &mut View) {
         }
         ui.label(theme::t("Preview on click", 13.0, 400.0).color(theme::text2()));
     });
+}
+
+/// Where a clip plays: a block of a song's timeline (`scene`: `None` is the main one).
+struct Place {
+    song: String,
+    scene: Option<String>,
+    block: usize,
+    /// "Night Drive · VERSE · bar 4".
+    text: String,
+}
+
+/// Every block of the project playing clip `rel`, song by song, the main timeline first.
+fn places(app: &App, rel: &str) -> Vec<Place> {
+    let mut out = Vec::new();
+    for (song, s) in &app.project.songs {
+        let timelines = std::iter::once((None, &s.main)).chain(s.scenes.iter().map(|(n, t)| (Some(n.clone()), t)));
+        for (scene, t) in timelines {
+            let map = s.tempo_map(scene.as_deref()).unwrap_or_default();
+            for (block, b) in t.blocks.iter().enumerate() {
+                if crate::actions::clip_file(b).as_deref() != Some(rel) {
+                    continue;
+                }
+                let bar = map.bar_beat(b.at + 1e-9).0;
+                let text = match &scene {
+                    Some(sc) => format!("{song} · {sc} · bar {bar}"),
+                    None => format!("{song} · bar {bar}"),
+                };
+                out.push(Place { song: song.clone(), scene: scene.clone(), block, text });
+            }
+        }
+    }
+    out
+}
+
+/// How many places show before "more".
+const FEW: usize = 3;
+
+/// Where clip `rel` plays, the first few, the rest behind "more". A click goes there.
+fn uses(ui: &mut Ui, app: &mut App, v: &mut View, rel: &str, path: &Path) {
+    let all = places(app, rel);
+    if all.is_empty() {
+        widgets::label(ui, "Unused");
+        return;
+    }
+    let open = v.uses_open.as_deref() == Some(path);
+    let shown = if open { all.len() } else { all.len().min(FEW) };
+    let mut go = None;
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        widgets::label(ui, "Used in");
+        ui.add_space(4.0);
+        let mut list = |ui: &mut Ui| {
+            for p in all.iter().take(shown) {
+                if place_row(ui, p).clicked() {
+                    go = Some(Cmd::ShowBlock(p.song.clone(), p.scene.clone(), p.block));
+                }
+            }
+        };
+        // Long lists scroll rather than push Files away.
+        if shown > 8 {
+            egui::ScrollArea::vertical().id_salt("uses").max_height(8.0 * 26.0).show(ui, list);
+        } else {
+            list(ui);
+        }
+        if all.len() > FEW {
+            let text = if open { "Less".to_string() } else { format!("{} more", all.len() - FEW) };
+            let r = ui.add(egui::Button::new(theme::t(text, 12.5, 600.0).color(theme::accent_text())).frame(false));
+            if r.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                v.uses_open = if open { None } else { Some(path.to_path_buf()) };
+            }
+        }
+    });
+    if let Some(cmd) = go {
+        crate::actions::files(ui.ctx(), app, v, cmd);
+    }
+}
+
+/// One place a clip plays: its song or scene icon, where.
+fn place_row(ui: &mut Ui, p: &Place) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, &p.text));
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(rect, 6.0, theme::card());
+    }
+    let (icon, color) =
+        if p.scene.is_some() { (Icon::Scene, theme::scene().color) } else { (Icon::Song, theme::tempo().text) };
+    icons::paint(
+        painter,
+        Rect::from_min_size(pos2(rect.left() + 4.0, rect.center().y - 7.0), Vec2::splat(14.0)),
+        icon,
+        color,
+    );
+    let at = pos2(rect.left() + 26.0, rect.center().y);
+    theme::text_max(painter, at, Align2::LEFT_CENTER, &p.text, 13.0, 400.0, theme::text2(), rect.right() - at.x - 4.0);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
 /// A row of the files as last drawn, top to bottom: the keys move along them.
@@ -406,6 +519,65 @@ pub(crate) fn reveal(ctx: &egui::Context, v: &mut View, folder: &str) {
     ctx.data_mut(|d| d.insert_temp(egui::Id::unique("browser_reveal"), true));
 }
 
+/// The key of a song's row: it opens like a folder.
+fn song_key(name: &str) -> String {
+    format!("song:{name}")
+}
+
+/// Opens the folders down to song `name`'s row and scrolls to the selected file.
+pub(crate) fn reveal_song(ctx: &egui::Context, v: &mut View, name: &str) {
+    reveal(ctx, v, "songs");
+    v.folders.insert(song_key(name), true);
+}
+
+/// Opens the folders down to clip `rel` (a song's, or Clips) and scrolls to the selected file.
+pub(crate) fn reveal_clip(ctx: &egui::Context, v: &mut View, rel: &str) {
+    match backline_model::clip_song(rel) {
+        Some(song) => reveal_song(ctx, v, song),
+        None => reveal(ctx, v, "clips"),
+    }
+}
+
+/// Files selects what the timeline selects: one clip, scene or patch change.
+pub(crate) fn follow(ctx: &egui::Context, app: &App, v: &mut View) {
+    let block = match app.ui.blocks.as_slice() {
+        [i] => crate::actions::timeline(app).and_then(|t| t.blocks.get(*i)),
+        _ => None,
+    };
+    let song = app.ui.open.clone().unwrap_or_default();
+    let now = block.and_then(|b| match &b.kind {
+        BlockKind::Audio(a) => Some(app.project.root.join(&a.file)),
+        BlockKind::Midi(m) => Some(app.project.root.join(&m.file)),
+        BlockKind::Scene(s) => Some(scene_path(app, &song, s)),
+        BlockKind::Preset(p) => Some(patch_path(app, &p.name)),
+        BlockKind::Tempo(_) => None,
+    });
+    if now == v.linked {
+        return;
+    }
+    let before = std::mem::replace(&mut v.linked, now.clone());
+    let Some(path) = now else {
+        if v.file == before {
+            v.file = None;
+        }
+        return;
+    };
+    match block.map(|b| &b.kind) {
+        Some(BlockKind::Audio(_) | BlockKind::Midi(_)) => {
+            let rel = path.strip_prefix(&app.project.root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+            reveal_clip(ctx, v, &rel);
+        }
+        Some(BlockKind::Scene(_)) => reveal_song(ctx, v, &song),
+        _ => reveal(ctx, v, "patches"),
+    }
+    (v.file, v.folder) = (Some(path), None);
+}
+
+/// Where scene `name` of `song` lives.
+fn scene_path(app: &App, song: &str, name: &str) -> PathBuf {
+    app.project.root.join("songs").join(song).join(format!("{name}.scene"))
+}
+
 /// Scrolls to the selected row once the keys or a reveal moved to it.
 fn reveal_row(ui: &Ui, r: &Response) {
     if ui.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("browser_reveal"))).is_some() {
@@ -496,6 +668,7 @@ fn row(
     name: &str,
     meta: &str,
     meta_color: Color32,
+    tag: bool,
     bold: bool,
     check: bool,
     on: bool,
@@ -527,8 +700,19 @@ fn row(
     let room = rect.right() - label_x - 8.0;
     let meta_max = if meta.is_empty() { 0.0 } else { (room * 0.55).max(40.0) };
     let meta_color = if on && meta_color == theme::text3() { theme::text2() } else { meta_color };
-    let meta_rect =
-        theme::text_max(p, pos2(rect.right() - 8.0, y), Align2::RIGHT_CENTER, meta, 12.0, 400.0, meta_color, meta_max);
+    let meta_rect = if tag {
+        // An outlined pill.
+        let g = theme::galley(p, meta, 11.5, 600.0, meta_max);
+        let pill = Rect::from_min_max(
+            pos2(rect.right() - 6.0 - g.size().x - 16.0, y - 10.0),
+            pos2(rect.right() - 6.0, y + 10.0),
+        );
+        p.rect_stroke(pill, 10.0, egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Inside);
+        p.galley(pill.center() - g.size() / 2.0, g, meta_color);
+        pill
+    } else {
+        theme::text_max(p, pos2(rect.right() - 8.0, y), Align2::RIGHT_CENTER, meta, 12.0, 400.0, meta_color, meta_max)
+    };
     let mut right = if meta.is_empty() { rect.right() - 8.0 } else { meta_rect.left() - 8.0 };
     if check {
         icons::paint(p, Rect::from_center_size(pos2(right - 6.0, y), Vec2::splat(12.0)), Icon::Check, theme::ready());
@@ -556,7 +740,7 @@ fn folder_row(
     let mut open = v.folders.get(key).copied().unwrap_or(default);
     v.rows.push(Row::Folder(key.to_string(), depth, open));
     let bg = ui.painter().add(egui::Shape::Noop);
-    let r = row(ui, false, depth, Some(open), icon, None, color, name, meta, theme::text3(), bold, false, false);
+    let r = row(ui, false, depth, Some(open), icon, None, color, name, meta, theme::text3(), false, bold, false, false);
     if v.folder.as_deref() == Some(key) {
         // Where the keys are: it looks as if under the pointer.
         ui.painter().set(bg, egui::epaint::RectShape::filled(r.rect, 8.0, theme::card()));
@@ -585,8 +769,27 @@ fn item(
     check: bool,
     on: bool,
 ) -> Response {
+    item_with(ui, depth, None, drag, icon, sig, name, meta, meta_color, false, check, on)
+}
+
+/// [`item`], opening like a folder when `open` says whether it is; `tag`: `meta` is a pill.
+#[allow(clippy::too_many_arguments)]
+fn item_with(
+    ui: &mut Ui,
+    depth: usize,
+    open: Option<bool>,
+    drag: Drag,
+    icon: Icon,
+    sig: (Color32, Color32),
+    name: &str,
+    meta: &str,
+    meta_color: Color32,
+    tag: bool,
+    check: bool,
+    on: bool,
+) -> Response {
     // Click and drag on one widget: a row inside a drag source never gets its clicks.
-    let r = row(ui, true, depth, None, icon, Some(sig.0), sig.1, name, meta, meta_color, false, check, on);
+    let r = row(ui, true, depth, open, icon, Some(sig.0), sig.1, name, meta, meta_color, tag, false, check, on);
     if on {
         reveal_row(ui, &r);
     }
@@ -651,8 +854,9 @@ fn song_menu(app: &App, name: &str) -> Vec<MenuRow> {
     rows
 }
 
-/// A song of the show: double-click (or Enter) opens it, its row stays lit while it's open.
-fn project_song(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, check: bool) {
+/// A song of the show: double-click (or Enter) opens it, its row stays lit while it's open. `kids`:
+/// it opens like a folder onto them; returns whether it is open.
+fn project_song(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, check: bool, kids: bool, q: &str) -> bool {
     let path = song_path(&app.project.root, name);
     v.rows.push(Row::File(path.clone(), 2));
     let len = songs::seconds(app, name).map(widgets::clock).unwrap_or_default();
@@ -660,20 +864,28 @@ fn project_song(ui: &mut Ui, app: &mut App, v: &mut View, name: &str, check: boo
     let on = open || v.file.as_ref() == Some(&path);
     let shown = if renaming(ui, &path).is_some() { "" } else { name };
     let sig = (theme::hover(), theme::tempo().text);
-    let r = item(ui, 2, Drag::Song(name.to_string()), Icon::Song, sig, shown, &len, theme::text3(), check, on);
+    let key = song_key(name);
+    let unfolded = kids.then(|| v.folders.get(&key).copied().unwrap_or(false) || !q.is_empty());
+    let drag = Drag::Song(name.to_string());
+    let r = item_with(ui, 2, unfolded, drag, Icon::Song, sig, shown, &len, theme::text3(), false, check, on);
     if let Some((buf, started)) = renaming(ui, &path) {
         rename_field(ui, app, v, &Named::Song(name.to_string()), row_field(&r, 2), buf, started);
-        return;
+        return false;
     }
-    if r.double_clicked() {
+    let on_arrow = r.interact_pointer_pos().is_some_and(|p| p.x < r.rect.left() + 27.0 + 2.0 * 16.0);
+    if r.double_clicked() && !on_arrow {
         open_file(ui.ctx(), app, v, &path);
     } else if r.clicked() {
+        if let (Some(u), true) = (unfolded, on_arrow) {
+            v.folders.insert(key, !u);
+        }
         select_row(v, &path);
     }
     if r.secondary_clicked() {
         select_row(v, &path);
         context(ui, v, song_menu(app, name));
     }
+    unfolded.unwrap_or(false)
 }
 
 /// A file is selected: the keys go to Files.
@@ -694,24 +906,34 @@ fn context(ui: &Ui, v: &mut View, rows: Vec<MenuRow>) {
     }
 }
 
-/// A scene of the open song.
-fn scene_row(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
-    let path =
-        app.project.root.join("songs").join(app.ui.open.clone().unwrap_or_default()).join(format!("{name}.scene"));
+/// A scene of a song. Those of the open song drag onto its timeline and rename.
+fn scene_row(ui: &mut Ui, app: &mut App, v: &mut View, song: &str, name: &str) {
+    const DEPTH: usize = 3;
+    let path = scene_path(app, song, name);
+    v.rows.push(Row::File(path.clone(), DEPTH));
     let sig = (theme::scene().tile, theme::scene().color);
     let on = v.file.as_ref() == Some(&path);
+    let here = app.ui.open.as_deref() == Some(song);
     let shown = if renaming(ui, &path).is_some() { "" } else { name };
-    let r = item(ui, 2, Drag::Scene(name.to_string()), Icon::Scene, sig, shown, "", theme::text3(), false, on);
-    if let Some((buf, started)) = renaming(ui, &path) {
-        rename_field(ui, app, v, &Named::Scene(name.to_string()), row_field(&r, 2), buf, started);
+    let r = if here {
+        item(ui, DEPTH, Drag::Scene(name.to_string()), Icon::Scene, sig, shown, "", theme::text3(), false, on)
+    } else {
+        row(ui, false, DEPTH, None, Icon::Scene, Some(sig.0), sig.1, name, "", theme::text3(), false, false, false, on)
+    };
+    if let Some((buf, started)) = renaming(ui, &path).filter(|_| here) {
+        rename_field(ui, app, v, &Named::Scene(name.to_string()), row_field(&r, DEPTH), buf, started);
         return;
     }
+    let open = Cmd::OpenSongScene(song.to_string(), name.to_string());
     if r.double_clicked() {
-        crate::actions::files(ui.ctx(), app, v, Cmd::OpenScene(name.to_string()));
+        crate::actions::files(ui.ctx(), app, v, open.clone());
     } else if r.clicked() {
         select_row(v, &path);
     }
-    if r.secondary_clicked() {
+    if r.secondary_clicked() && !here {
+        select_row(v, &path);
+        context(ui, v, vec![row_item(Icon::Open, "Open", open).key("Double-click").row()]);
+    } else if r.secondary_clicked() {
         let n = name.to_string();
         let rows = vec![
             row_item(Icon::Open, "Open", Cmd::OpenScene(n.clone())).key("Double-click").row(),
@@ -726,20 +948,21 @@ fn scene_row(ui: &mut Ui, app: &mut App, v: &mut View, name: &str) {
     }
 }
 
-/// A clip of the project.
-fn project_clip(ui: &mut Ui, app: &mut App, v: &mut View, rel: &str) {
+/// A clip of the project: one of Clips, or of a song's folder. One no block plays says so.
+fn project_clip(ui: &mut Ui, app: &mut App, v: &mut View, rel: &str, depth: usize, used: bool) {
     let path = app.project.root.join(rel);
-    v.rows.push(Row::File(path.clone(), 2));
+    v.rows.push(Row::File(path.clone(), depth));
     let midi = backline_app::is_midi(rel);
     let (icon, sig, kind) =
         if midi { (Icon::Midi, theme::midi(), "MIDI") } else { (Icon::Audio, theme::audio(), "Audio") };
     let name = songs::stem(rel);
     let on = v.file.as_ref() == Some(&path);
     let shown = if renaming(ui, &path).is_some() { "" } else { name.as_str() };
-    let r =
-        item(ui, 2, Drag::Clip(rel.to_string()), icon, (sig.tile, sig.color), shown, kind, theme::text3(), false, on);
+    let drag = Drag::Clip(rel.to_string());
+    let (meta, tag) = if used { (kind, false) } else { ("Unused", true) };
+    let r = item_with(ui, depth, None, drag, icon, (sig.tile, sig.color), shown, meta, theme::text3(), tag, false, on);
     if let Some((buf, started)) = renaming(ui, &path) {
-        rename_field(ui, app, v, &Named::Clip(rel.to_string()), row_field(&r, 2), buf, started);
+        rename_field(ui, app, v, &Named::Clip(rel.to_string()), row_field(&r, depth), buf, started);
         return;
     }
     if r.clicked() {
@@ -754,6 +977,9 @@ fn project_clip(ui: &mut Ui, app: &mut App, v: &mut View, rel: &str) {
         }
         rows.push(row_item(Icon::Pencil, "Rename", Cmd::RenameFile(path.clone())).key("F2").row());
         rows.push(row_item(Icon::Duplicate, "Duplicate", Cmd::DuplicateClip(c.clone())).key(widgets::cmd("D")).row());
+        if backline_model::clip_song(rel).is_some() {
+            rows.push(row_item(Icon::Folder, "Move to Clips", Cmd::ShareClip(c.clone())).row());
+        }
         rows.push(row_item(Icon::Reveal, "Show in folder", Cmd::Reveal(path.clone())).row());
         rows.push(MenuRow::Sep);
         rows.push(row_item(Icon::Trash, "Delete", Cmd::DeleteClip(c)).key("Del").danger().row());
@@ -770,40 +996,56 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View) {
     let shows = |k: Filter| f == Filter::All || f == k;
     let in_setlist: Vec<String> = app.setlist_songs();
     let checks = app.ui.page == Page::Setlists;
-    let song_names: Vec<String> = app.project.songs.keys().filter(|n| hit(n)).cloned().collect();
     let patches: Vec<String> = app.project.patch_order().into_iter().filter(|n| hit(n)).collect();
-    let clips: Vec<String> = app.clips.iter().filter(|c| hit(c)).cloned().collect();
-    let scenes: Vec<String> = if app.ui.page == Page::Songs {
-        app.ui
-            .open
-            .as_ref()
-            .and_then(|s| app.project.songs.get(s))
-            .map(|s| s.scenes.keys().filter(|n| hit(n)).cloned().collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
+    let clips: Vec<String> =
+        app.clips.iter().filter(|c| backline_model::clip_song(c).is_none() && hit(c)).cloned().collect();
+    let used = app.used_clips();
+    // A song's own scenes and clips, those that match.
+    let kids = |song: &str| {
+        let scenes: Vec<String> = match (app.project.songs.get(song), f) {
+            (Some(s), Filter::All | Filter::Songs) => s.scenes.keys().filter(|n| hit(n)).cloned().collect(),
+            _ => Vec::new(),
+        };
+        let clips: Vec<String> = match f {
+            Filter::All | Filter::Songs | Filter::Clips => {
+                app.own_clips(song).into_iter().filter(|c| hit(&songs::stem(c))).collect()
+            }
+            Filter::Patches => Vec::new(),
+        };
+        (scenes, clips)
     };
+    let tree: Vec<(String, Vec<String>, Vec<String>)> = app
+        .project
+        .songs
+        .keys()
+        .map(|n| {
+            let (scenes, clips) = kids(n);
+            (n.clone(), scenes, clips)
+        })
+        .filter(|(n, scenes, clips)| (f != Filter::Clips && hit(n)) || !scenes.is_empty() || !clips.is_empty())
+        .collect();
     let name = app.project.name();
     let (_, open) = folder_row(ui, v, "project", true, 0, Icon::Folder, theme::accent(), &name, "Project", true);
     if open {
-        if shows(Filter::Songs) && (f == Filter::All || !song_names.is_empty()) {
-            let open_songs = app.ui.page == Page::Setlists || f == Filter::Songs;
-            let count = song_names.len().to_string();
+        let any_songs = f == Filter::All || !tree.is_empty();
+        if (shows(Filter::Songs) || f == Filter::Clips) && any_songs {
+            let open_songs = app.ui.page == Page::Setlists || f != Filter::All;
+            let count = tree.len().to_string();
             let (r, songs_open) =
                 folder_row(ui, v, "songs", open_songs, 1, Icon::Folder, theme::text2(), "Songs", &count, false);
             if r.secondary_clicked() {
                 context(ui, v, songs_folder_menu(app));
             }
             if songs_open {
-                for s in &song_names {
-                    project_song(ui, app, v, s, checks && in_setlist.contains(s));
-                }
-            }
-            if !scenes.is_empty() {
-                let count = scenes.len().to_string();
-                if folder_row(ui, v, "scenes", false, 1, Icon::Folder, theme::text2(), "Scenes", &count, false).1 {
-                    for s in &scenes {
-                        scene_row(ui, app, v, s);
+                for (s, scenes, own) in &tree {
+                    let has = !scenes.is_empty() || !own.is_empty();
+                    if project_song(ui, app, v, s, checks && in_setlist.contains(s), has, &q) {
+                        for n in scenes {
+                            scene_row(ui, app, v, s, n);
+                        }
+                        for c in own {
+                            project_clip(ui, app, v, c, 3, used.contains(c));
+                        }
                     }
                 }
             }
@@ -822,7 +1064,7 @@ fn files(ui: &mut Ui, app: &mut App, v: &mut View) {
             let count = clips.len().to_string();
             if folder_row(ui, v, "clips", open_clips, 1, Icon::Folder, theme::text2(), "Clips", &count, false).1 {
                 for c in &clips {
-                    project_clip(ui, app, v, c);
+                    project_clip(ui, app, v, c, 2, used.contains(c));
                 }
             }
         }
@@ -1263,10 +1505,7 @@ impl Named {
             Named::Patch(n) => patch_path(app, n),
             Named::Song(n) => song_path(&app.project.root, n),
             Named::Clip(rel) => app.project.root.join(rel),
-            Named::Scene(n) => {
-                let song = app.ui.open.clone().unwrap_or_default();
-                app.project.root.join("songs").join(song).join(format!("{n}.scene"))
-            }
+            Named::Scene(n) => scene_path(app, app.ui.open.as_deref().unwrap_or_default(), n),
         }
     }
 
@@ -1312,14 +1551,7 @@ fn rename_field(ui: &mut Ui, app: &mut App, v: &mut View, what: &Named, at: Rect
     }
     if !started {
         r.request_focus();
-        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), r.id) {
-            let all = egui::text::CCursorRange::two(
-                egui::text::CCursor::new(0),
-                egui::text::CCursor::new(buf.chars().count()),
-            );
-            state.cursor.set_char_range(Some(all));
-            state.store(ui.ctx(), r.id);
-        }
+        widgets::select_all(ui.ctx(), r.id, &buf);
     }
     let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
     let done = started && (!r.has_focus() || enter || esc);
@@ -1398,6 +1630,7 @@ fn preset_row(ui: &mut Ui, app: &mut App, v: &mut View, depth: usize, path: &Pat
             &name,
             "Locked",
             theme::text3(),
+            false,
             false,
             false,
             on,

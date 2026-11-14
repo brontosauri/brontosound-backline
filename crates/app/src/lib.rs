@@ -16,7 +16,8 @@ pub use import::Imported;
 
 use backline_engine::{Action, Engine, Event};
 use backline_model::{
-    Block, BlockKind, Doc, Note, Project, Settings, Song, TempoBlock, TempoMap, Timeline, bar_len, brand, unique_name,
+    Block, BlockKind, Doc, Note, Project, Settings, Song, TempoBlock, TempoMap, Timeline, bar_len, brand, clip_song,
+    song_dir, unique_name,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -169,6 +170,8 @@ pub struct App {
     pub settings_file: Option<PathBuf>,
     /// Clip files deleted this session, so undo can bring them back: path, content.
     deleted: Vec<(String, Vec<u8>)>,
+    /// Clip files moved this session, so undo and redo can move them back: from, to.
+    moved: Vec<(String, String)>,
     /// How sharing the Live page is going.
     pub share: share::Status,
 }
@@ -204,6 +207,7 @@ impl App {
             message: None,
             settings_file: None,
             deleted: Vec::new(),
+            moved: Vec::new(),
             share: share::Status::default(),
         };
         app.ui.setlist = app.project.meta.default_setlist.clone();
@@ -227,6 +231,8 @@ impl App {
         self.redo.clear();
         self.dirty = false;
         self.disk = self.mtimes();
+        self.deleted.clear();
+        self.moved.clear();
         self.clips = clip_files(root);
         self.ui = UiState { page: self.ui.page, ..Default::default() };
         self.ui.setlist =
@@ -299,9 +305,25 @@ impl App {
         self.sync();
     }
 
-    /// Deleted clips that blocks use again are put back.
+    /// Deleted clips that blocks use again are put back; moved ones go where blocks look for them.
     fn restore_clips(&mut self) {
         let used: BTreeSet<String> = self.project.songs.values().flat_map(song_clips).collect();
+        let root = self.project.root.clone();
+        let there = |rel: &str| root.join(rel).exists();
+        for (from, to) in self.moved.clone().iter().rev() {
+            let (a, b) = if used.contains(from) && !there(from) { (to, from) } else { (from, to) };
+            if used.contains(b) && !there(b) && there(a) {
+                let target = root.join(b);
+                let done = target
+                    .parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| std::fs::rename(root.join(a), &target));
+                if let Err(e) = done {
+                    self.message = Some(format!("Cannot move {a} back: {e}"));
+                }
+            }
+        }
+        self.engine.reload_clips();
         let (back, gone): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.deleted).into_iter().partition(|(rel, _)| used.contains(rel));
         self.deleted = gone;
@@ -397,11 +419,18 @@ impl App {
         name
     }
 
-    /// A copy of a song, next to it. Returns its name.
+    /// A copy of a song, next to it, with copies of the clips of its folder. Returns its name.
     pub fn duplicate_song(&mut self, name: &str) -> Option<String> {
-        let copy = self.project.songs.get(name)?.clone();
+        let mut copy = self.project.songs.get(name)?.clone();
         let new = unique_name(name, |n| self.project.songs.contains_key(n));
+        for t in std::iter::once(&mut copy.main).chain(copy.scenes.values_mut()) {
+            if let Err(e) = self.adopt_clips(&new, &mut t.blocks) {
+                self.message = Some(e);
+                return None;
+            }
+        }
         self.project.songs.insert(new.clone(), copy);
+        self.clips = clip_files(&self.project.root);
         self.commit("Duplicate song");
         Some(new)
     }
@@ -460,31 +489,37 @@ impl App {
         self.engine.midi_clip(&self.project.root.join(rel)).map_or(0.0, |c| c.beats)
     }
 
-    /// A new empty clip in `clips/`, named after `base`. Returns its path.
-    pub fn new_midi_clip(&mut self, base: &str) -> String {
-        let dir = self.project.root.join("clips");
-        let name = unique_name(base, |n| {
-            dir.join(format!("{n}.mid")).exists() || self.project.notes.contains_key(&format!("clips/{n}.mid"))
-        });
-        let rel = format!("clips/{name}.mid");
+    /// A new empty MIDI clip in the folder of `song`. Returns its path.
+    pub fn new_midi_clip(&mut self, song: &str) -> String {
+        let dir = song_dir(song);
+        let path = |n: &str| format!("{dir}/{n}.mid");
+        let root = self.project.root.clone();
+        let name =
+            unique_name("MIDI clip", |n| root.join(path(n)).exists() || self.project.notes.contains_key(&path(n)));
+        let rel = path(&name);
         self.project.notes.insert(rel.clone(), Vec::new());
         self.write_notes();
         self.clips = clip_files(&self.project.root);
         rel
     }
 
-    /// A copy of a clip, for one block alone. Returns its path.
-    pub fn copy_clip(&mut self, rel: &str) -> Result<String, String> {
+    /// A copy of a clip in folder `into` (project-relative), else next to it. Returns its path.
+    pub fn copy_clip(&mut self, rel: &str, into: Option<&str>) -> Result<String, String> {
         let path = Path::new(rel);
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let dir = path.parent().map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        let dir = match into {
+            Some(d) => d.to_string(),
+            None => path.parent().map(|d| d.to_string_lossy().replace('\\', "/")).unwrap_or_default(),
+        };
         let full = |name: &str| if dir.is_empty() { format!("{name}.{ext}") } else { format!("{dir}/{name}.{ext}") };
         let root = self.project.root.clone();
-        let name = unique_name(&stem, |n| root.join(full(n)).exists());
-        let new = full(&name);
+        let taken = |n: &str| root.join(full(n)).exists() || self.project.notes.contains_key(&full(n));
+        let new = full(&unique_name(&stem, taken));
         if !root.as_os_str().is_empty() {
-            std::fs::copy(root.join(rel), root.join(&new)).map_err(|e| format!("{rel}: {e}"))?;
+            let target = root.join(&new);
+            target.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| format!("{dir}: {e}"))?;
+            std::fs::copy(root.join(rel), target).map_err(|e| format!("{rel}: {e}"))?;
         }
         if let Some(notes) = self.project.notes.get(rel).cloned() {
             self.project.notes.insert(new.clone(), notes);
@@ -513,16 +548,90 @@ impl App {
         if !backline_model::valid_name(name) || self.project.root.join(&new).exists() {
             return Err(format!("`{name}` is not a free name"));
         }
-        std::fs::rename(self.project.root.join(rel), self.project.root.join(&new))
-            .map_err(|e| format!("{rel}: {e}"))?;
-        if let Some(notes) = self.project.notes.remove(rel) {
-            self.project.notes.insert(new.clone(), notes);
-        }
-        self.repoint_clip(rel, &new);
+        self.move_clip(rel, &new)?;
         self.engine.reload_clips();
         self.clips = clip_files(&self.project.root);
         self.commit("Rename clip");
         Ok(new)
+    }
+
+    /// Moves a clip of a song's folder into `clips/`, for every song. Returns its path.
+    pub fn share_clip(&mut self, rel: &str) -> Result<String, String> {
+        let path = Path::new(rel);
+        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let full = |n: &str| format!("clips/{n}.{ext}");
+        let root = self.project.root.clone();
+        let new =
+            full(&unique_name(&stem, |n| root.join(full(n)).exists() || self.project.notes.contains_key(&full(n))));
+        self.move_clip(rel, &new)?;
+        self.engine.reload_clips();
+        self.clips = clip_files(&self.project.root);
+        self.commit("Move clip");
+        Ok(new)
+    }
+
+    /// Moves clip file `from` to `to` (project-relative), and every use and the notes with it.
+    fn move_clip(&mut self, from: &str, to: &str) -> Result<(), String> {
+        let root = &self.project.root;
+        if !root.as_os_str().is_empty() {
+            let target = root.join(to);
+            if target.exists() {
+                return Err(format!("{to} is already there"));
+            }
+            target.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| format!("{to}: {e}"))?;
+            std::fs::rename(root.join(from), target).map_err(|e| format!("{from}: {e}"))?;
+        }
+        if let Some(notes) = self.project.notes.remove(from) {
+            self.project.notes.insert(to.to_string(), notes);
+        }
+        self.repoint_clip(from, to);
+        self.moved.push((from.to_string(), to.to_string()));
+        Ok(())
+    }
+
+    /// Clips of song `name`'s folder: those only it plays.
+    pub fn own_clips(&self, name: &str) -> Vec<String> {
+        let all = self.clips.iter().chain(self.project.notes.keys());
+        let mine: BTreeSet<String> = all.filter(|c| clip_song(c) == Some(name)).cloned().collect();
+        mine.into_iter().collect()
+    }
+
+    /// Clips in `blocks` from the folder of a song other than `song`: `song` may not play them.
+    pub fn foreign_clips(&self, song: &str, blocks: &[Block]) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for b in blocks {
+            let file = match &b.kind {
+                BlockKind::Audio(a) => &a.file,
+                BlockKind::Midi(m) => &m.file,
+                _ => continue,
+            };
+            if clip_song(file).is_some_and(|s| s != song) && !out.contains(file) {
+                out.push(file.clone());
+            }
+        }
+        out
+    }
+
+    /// Gives `song` its own copies of the clips in `blocks` that belong to another song.
+    pub fn adopt_clips(&mut self, song: &str, blocks: &mut [Block]) -> Result<(), String> {
+        let mut copies: BTreeMap<String, String> = BTreeMap::new();
+        for file in self.foreign_clips(song, blocks) {
+            self.open_notes(&file);
+            let new = self.copy_clip(&file, Some(&song_dir(song)))?;
+            copies.insert(file, new);
+        }
+        for b in blocks {
+            let file = match &mut b.kind {
+                BlockKind::Audio(a) => &mut a.file,
+                BlockKind::Midi(m) => &mut m.file,
+                _ => continue,
+            };
+            if let Some(new) = copies.get(file.as_str()) {
+                file.clone_from(new);
+            }
+        }
+        Ok(())
     }
 
     /// Deletes a clip file and the blocks that play it. Undo brings both back.
@@ -546,6 +655,11 @@ impl App {
         self.clips = clip_files(&self.project.root);
         self.commit("Delete clip");
         Ok(())
+    }
+
+    /// Clip files some block plays.
+    pub fn used_clips(&self) -> BTreeSet<String> {
+        self.project.songs.values().flat_map(song_clips).collect()
     }
 
     /// Songs playing clip `rel`.
@@ -857,6 +971,16 @@ impl App {
         }
         let song = p.songs.remove(old).ok_or_else(|| format!("no song `{old}`"))?;
         p.songs.insert(new.into(), song);
+        // Its clips move with it.
+        for clip in self.own_clips(old) {
+            let to = format!("{}{}", song_dir(new), clip.strip_prefix(&song_dir(old)).unwrap_or_default());
+            if let Err(e) = self.move_clip(&clip, &to) {
+                self.message = Some(e);
+            }
+        }
+        self.engine.reload_clips();
+        self.clips = clip_files(&self.project.root);
+        let p = &mut self.project;
         for s in p.setlists.values_mut().flat_map(|l| l.songs.iter_mut()) {
             if s == old {
                 *s = new.into();

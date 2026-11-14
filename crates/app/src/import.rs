@@ -2,7 +2,9 @@
 //! into the project with what it needs, and opens the copy.
 
 use crate::App;
-use backline_model::{BlockKind, Preset, Project, Slot, SlotKind, Song, unique_name, walk, walk_mut};
+use backline_model::{
+    BlockKind, Preset, Project, Slot, SlotKind, Song, clip_song, song_dir, unique_name, walk, walk_mut,
+};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -110,6 +112,7 @@ impl App {
             }
         }
 
+        let new = unique_name(name, |n| self.project.songs.contains_key(n));
         let mut clips = BTreeMap::new();
         for k in blocks_mut(&mut song) {
             let rename = |n: &mut String| {
@@ -133,7 +136,9 @@ impl App {
                 _ => continue,
             };
             if !clips.contains_key(file.as_str()) {
-                let here = copy_clip(dir, file, &self.project.root)?;
+                // The song's own clips go into its folder here; the others are shared.
+                let into = if clip_song(file) == Some(name) { song_dir(&new) } else { "clips".to_string() };
+                let here = copy_clip(dir, file, &self.project.root, &into)?;
                 clips.insert(file.clone(), here);
             }
             if let Some(here) = clips.get(file.as_str()) {
@@ -141,7 +146,6 @@ impl App {
             }
         }
 
-        let new = unique_name(name, |n| self.project.songs.contains_key(n));
         self.project.songs.insert(new.clone(), song);
         self.clips = crate::clip_files(&self.project.root);
         self.commit("Add song");
@@ -151,14 +155,14 @@ impl App {
     }
 }
 
-/// Puts a clip of folder `from` into `root`'s `clips/`, unless an identical file is there. Returns
-/// its path here and whether it was copied. A missing clip stays missing: Soundcheck says so.
-fn copy_clip(from: &Path, rel: &str, root: &Path) -> Result<(String, bool), String> {
+/// Puts a clip of folder `from` into `root`'s folder `into`, unless an identical file is there.
+/// Returns its path here and whether it was copied. A missing clip stays missing: Soundcheck says so.
+fn copy_clip(from: &Path, rel: &str, root: &Path, into: &str) -> Result<(String, bool), String> {
     let Ok(bytes) = std::fs::read(from.join(rel)) else { return Ok((rel.to_string(), false)) };
     let path = Path::new(rel);
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = path.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let dir = root.join("clips");
+    let dir = root.join(into);
     let file = |n: &str| dir.join(format!("{n}.{ext}"));
     let name = unique_name(&stem, |n| file(n).exists() && std::fs::read(file(n)).ok().as_ref() != Some(&bytes));
     let target = file(&name);
@@ -167,5 +171,5 @@ fn copy_clip(from: &Path, rel: &str, root: &Path) -> Result<(String, bool), Stri
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         std::fs::write(&target, bytes).map_err(|e| e.to_string())?;
     }
-    Ok((format!("clips/{name}.{ext}"), copied))
+    Ok((format!("{into}/{name}.{ext}"), copied))
 }

@@ -16,7 +16,7 @@ const fn hex(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-/// Light colors are on; else dark. Stage mode is always dark: [`apply`] sets this every frame.
+/// Light colors are on; else dark. [`apply`] sets this every frame.
 static LIGHT: AtomicBool = AtomicBool::new(false);
 
 pub fn light() -> bool {
@@ -93,6 +93,23 @@ palette! {
     problem_edge 0x6B3036 0xF8B4B4
     problem_text 0xFF9C9C 0xB91C1C
     problem_light 0xFFD2D2 0x771D1D
+
+    /// The Live page: dividers, the setlist, the footer, keyboard cards, buttons, beats not lit,
+    /// scenes played and to come, the song playing in the setlist, the Live pill and its light.
+    stage_line 0x20242E 0xE2E4E8
+    stage_side 0x141821 0xEEF0F3
+    stage_foot 0x11151D 0xE7EAEE
+    stage_box 0x171B24 0xFFFFFF
+    stage_box_edge 0x232733 0xE2E4E8
+    stage_button 0x232733 0xE5E7EB
+    stage_button_hover 0x313747 0xD9DCE1
+    stage_beat_off 0x282C37 0xDDE1E6
+    stage_past 0x171C25 0xF3F4F6
+    stage_played 0x798292 0x9CA3AF
+    stage_upcoming 0x222B42 0xE3E8F4
+    stage_now 0x232737 0xE5E7EB
+    live_fill 0x4A1F25 0xFDE8E8
+    live_light 0xFF5D5D 0xDC2626
 
     /// The top bar: charcoal in light mode, like Brontosound's.
     header 0x151922 0x33302D

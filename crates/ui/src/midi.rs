@@ -1,8 +1,10 @@
 //! The MIDI clip editor, like Ableton's clip view: settings on the left, notes on the right,
 //! velocities under the notes. Drum patches show a named row per drum, others piano keys.
 
+use crate::actions::{self, Cmd};
 use crate::blocks::{self, setting, signed};
 use crate::icons::Icon;
+use crate::menus::{Menu, Row, item};
 use crate::timeline::Pane;
 use crate::widgets::{self, Look};
 use crate::{View, songs, theme};
@@ -23,6 +25,10 @@ const TOOLS: f32 = 48.0;
 const SIDE: f32 = 236.0;
 /// Seconds a note clicked rings on.
 const HEARD: f64 = 0.25;
+/// The least height the editor needs: tools, ruler, a few rows of notes, velocities.
+pub(crate) const LEAST: f32 = TOOLS + RULER + 2.0 + 96.0 + VELOCITY;
+/// Zoom over the whole clip across.
+const MAX_ZOOM: f32 = 64.0;
 
 /// A drag in the note grid.
 enum Drag {
@@ -59,6 +65,69 @@ enum Drag {
     Pan {
         last: Pos2,
     },
+    /// Across the ruler: a time selection from `from`.
+    Ruler {
+        from: f64,
+    },
+}
+
+/// What the editor does to the notes or the time selected, from keys or its menu.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Edit {
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    /// The block, at the time selection's edges, else at the playhead.
+    Split,
+    SelectAll,
+}
+
+/// The clip being edited and where the song plays it.
+struct Clip {
+    /// The block's index in its timeline.
+    i: usize,
+    file: String,
+    at: f64,
+    offset: f64,
+    /// Beats the block lasts.
+    len: f64,
+    /// Beats a pass lasts, when it loops.
+    period: Option<f64>,
+    /// Beats the editor shows: what plays and every note.
+    view: f64,
+}
+
+impl Clip {
+    fn new(app: &mut App, i: usize, m: &MidiBlock, at: f64, len: f64, offset: f64, map: &TempoMap) -> Self {
+        let period = m.looped.then(|| period(app, m, map, at));
+        let bar = bar_len(map.sig_at(at));
+        let own = (app.midi_beats(&m.file) / bar).ceil().max(1.0) * bar;
+        let mut c = Clip { i, file: m.file.clone(), at, offset, len: len.max(0.25), period, view: 0.0 };
+        c.view = own.max(c.active().1);
+        c
+    }
+
+    /// What of the clip plays: the loop, or from the offset as long as the block lasts.
+    fn active(&self) -> (f64, f64) {
+        match self.period {
+            Some(p) => (0.0, p.max(0.25)),
+            None => (self.offset, self.offset + self.len),
+        }
+    }
+
+    /// The song's beat where beat `c` of the clip first plays.
+    fn song_beat(&self, c: f64) -> f64 {
+        let d = c - self.offset;
+        (self.at + self.period.filter(|p| *p > 0.0).map_or(d, |p| d.rem_euclid(p))).max(0.0)
+    }
+
+    /// The beat of the clip playing at the song's `beat`, while the block plays.
+    fn clip_beat(&self, beat: f64) -> Option<f64> {
+        let c = self.offset + beat - self.at;
+        (beat >= self.at && beat < self.at + self.len)
+            .then(|| self.period.filter(|p| *p > 0.0).map_or(c, |p| c.rem_euclid(p)))
+    }
 }
 
 /// Where a clip's notes go to be heard.
@@ -99,7 +168,12 @@ pub(crate) struct MidiView {
     drag: Option<Drag>,
     /// Where the pointer last was: a lifted finger is nowhere on its last frame.
     last: Option<Pos2>,
+    /// Notes copied, from where the copy starts. They stay as other clips open.
     copied: Vec<Note>,
+    /// The time selection, in beats of the clip.
+    range: Option<(f64, f64)>,
+    /// The block the view was last fitted to: one picked anew shows what of its clip plays.
+    fitted: Option<(Option<String>, usize)>,
     /// Makes each Humanize different.
     seed: u64,
     /// Clicking, adding or moving a note plays it.
@@ -131,6 +205,8 @@ impl Default for MidiView {
             drag: None,
             last: None,
             copied: Vec::new(),
+            range: None,
+            fitted: None,
             seed: 1,
             audition: true,
             heard: None,
@@ -143,6 +219,17 @@ impl MidiView {
     #[cfg(test)]
     pub(crate) fn heard(&self) -> Option<u8> {
         self.heard.as_ref().map(|h| h.note)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn range(&self) -> Option<(f64, f64)> {
+        self.range
+    }
+
+    /// Zoom and scroll along the clip.
+    #[cfg(test)]
+    pub(crate) fn view(&self) -> (f32, f32) {
+        (self.zoom, self.x)
     }
 }
 
@@ -291,22 +378,23 @@ fn on_targets(app: &mut App, v: &View, file: &str, list: &[Note], f: impl FnOnce
 }
 
 /// Clip settings on the left, notes on the right. In a low panel, just the settings in a row.
-pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, b: &mut Block, height: f32) {
+pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, b: &mut Block, i: usize, height: f32) {
     let map = songs::tempo_map(app);
     let at = b.at;
     let len = b.len;
     let BlockKind::Midi(m) = &mut b.kind else { return };
     if v.midi.file != m.file {
         release(app, v);
+        let copied = std::mem::take(&mut v.midi.copied);
         let keep = &v.midi;
         let (quantize, grid, draw, audition) = (keep.quantize, keep.grid, keep.draw, keep.audition);
-        v.midi = MidiView { quantize, grid, draw, audition, ..Default::default() };
+        v.midi = MidiView { quantize, grid, draw, audition, copied, ..Default::default() };
         v.midi.file.clone_from(&m.file);
         let list = notes_of(app, &m.file);
         let middle = list.iter().map(|n| f32::from(n.pitch)).sum::<f32>() / list.len().max(1) as f32;
         v.midi.y = (127.0 - if list.is_empty() { 60.0 } else { middle }) * 12.0 - 90.0;
     }
-    if height < 260.0 || ui.available_width() < 560.0 {
+    if ui.available_width() < 560.0 {
         egui::ScrollArea::horizontal().id_salt("midi_row").show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -343,7 +431,8 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, b: &mut Block, he
             settings(ui, app, m, &map, at);
         });
     });
-    widgets::region(ui, main, |ui| panel(ui, app, v, m, main, &map, at, len, b.offset));
+    let clip = Clip::new(app, i, m, at, len, b.offset, &map);
+    widgets::region(ui, main, |ui| panel(ui, app, v, m, main, &map, &clip));
 }
 
 /// Loop, its length, Transpose.
@@ -519,19 +608,9 @@ fn pop(ui: &Ui, app: &mut App, v: &mut View, file: &str, list: &[Note], at: Pos2
     }
 }
 
-/// Tools, the ruler, the notes and the velocities.
-#[allow(clippy::too_many_arguments)]
-fn panel(
-    ui: &mut Ui,
-    app: &mut App,
-    v: &mut View,
-    m: &MidiBlock,
-    rect: Rect,
-    map: &TempoMap,
-    at: f64,
-    len: f64,
-    offset: f64,
-) {
+/// Tools, the ruler, the notes and the velocities. What of the clip doesn't play is dimmed.
+fn panel(ui: &mut Ui, app: &mut App, v: &mut View, m: &MidiBlock, rect: Rect, map: &TempoMap, c: &Clip) {
+    let (at, view) = (c.at, c.view);
     let file = m.file.clone();
     let list = notes_of(app, &file);
     v.midi.sel.retain(|i| *i < list.len());
@@ -554,7 +633,6 @@ fn panel(
     let body =
         Rect::from_min_max(pos2(ruler.left(), ruler.bottom() + 1.0), pos2(rect.right(), rect.bottom() - VELOCITY));
     let vel = Rect::from_min_max(pos2(rect.left(), body.bottom()), rect.max);
-    let view = if m.looped { period(app, m, map, at) } else { len.max(0.25) + offset };
     let mut rows: Vec<u8> = Vec::new();
     if drums {
         if v.midi.fold {
@@ -572,18 +650,32 @@ fn panel(
     let total = if drums { rows.len() as f32 * row } else { 128.0 * row };
     v.midi.y = v.midi.y.clamp(0.0, (total - body.height()).max(0.0));
     let width = body.width();
+    let active = c.active();
+    // A block picked anew: what of its clip plays fills the width.
+    let me = (app.ui.scene.clone(), c.i);
+    if v.midi.fitted.as_ref() != Some(&me) {
+        v.midi.fitted = Some(me);
+        v.midi.range = None;
+        v.midi.zoom = (view / (active.1 - active.0).max(0.25)).clamp(1.0, f64::from(MAX_ZOOM)) as f32;
+        v.midi.x = active.0 as f32 * width / view.max(0.25) as f32 * v.midi.zoom;
+    }
     let px = width / view.max(0.25) as f32 * v.midi.zoom;
     v.midi.x = v.midi.x.clamp(0.0, (px * view as f32 - width).max(0.0));
     let g = Grid { rect: body, px, x: v.midi.x, y: v.midi.y, row, rows };
-    paint_ruler(ui.painter(), ruler, &g, map, at, view);
     let id = ui.scope_id().with("notes");
     let resp = ui.interact(body, id, Sense::click_and_drag());
     let stems = ui.interact(vel, id.with("vel"), Sense::click_and_drag());
     let names = Rect::from_min_max(pos2(rect.left(), body.top()), pos2(body.left(), body.bottom()));
     let keyboard = ui.interact(names, id.with("keys"), Sense::click_and_drag());
-    if resp.contains_pointer() || stems.contains_pointer() || keyboard.contains_pointer() {
-        scroll(ui, v, &g);
+    let head = ui.interact(ruler, id.with("ruler"), Sense::click_and_drag());
+    let all = Rect::from_min_max(pos2(rect.left(), ruler.top()), rect.max);
+    let over = [&resp, &stems, &keyboard, &head].iter().any(|r| r.contains_pointer());
+    scroll(ui, v, &g, all, over);
+    time_ruler(ui, app, v, &head, &g, c);
+    if head.is_pointer_button_down_on() {
+        v.tl.pane = Pane::Editor;
     }
+    paint_ruler(ui.painter(), ruler, &g, map, at, view);
     let voice = Voice { key: backline_engine::clip_key(true, m.patch.as_deref(), &m.output), transpose: m.transpose };
     if keyboard.is_pointer_button_down_on()
         && let Some(y) = ui.input(|i| i.pointer.interact_pos()).map(|at| at.y)
@@ -597,9 +689,19 @@ fn panel(
     }
     let mut shown = list.clone();
     pointer(ui, app, v, &voice, &resp, &stems, &g, &mut shown, &list, &file, view);
-    keys(ui, app, v, &file, &list, view);
+    keys(ui, app, v, c, &list);
+    if (resp.secondary_clicked() || head.secondary_clicked())
+        && let Some(pos) = ui.ctx().pointer_interact_pos()
+    {
+        v.tl.pane = Pane::Editor;
+        v.menu = Some(menu(v, pos));
+    }
     let p = ui.painter().with_clip_rect(body.intersect(ui.clip_rect()));
-    paint_rows(&p, &g, view, m.looped.then_some(view));
+    paint_rows(&p, &g, view);
+    if let Some((a, z)) = v.midi.range {
+        let r = Rect::from_x_y_ranges(g.at(a)..=g.at(z), body.y_range());
+        p.rect_filled(r, 0.0, theme::accent().gamma_multiply(0.07));
+    }
     for (i, n) in shown.iter().enumerate() {
         if let Some(r) = g.note_rect(n) {
             let on = v.midi.sel.contains(&i);
@@ -617,13 +719,30 @@ fn panel(
         p.rect(r, 0.0, theme::accent().gamma_multiply(0.1), Stroke::new(1.0, theme::accent()), StrokeKind::Inside);
     }
     paint_side(ui.painter(), names, &g, drums);
+    let lane = Rect::from_min_max(pos2(vel.left() + side, vel.top()), vel.max);
     paint_velocity(&ui.painter().with_clip_rect(vel.intersect(ui.clip_rect())), vel, side, &g, &shown, &v.midi.sel);
+    // What doesn't play, dimmed; the time selection's edges over it.
+    let q = ui.painter().with_clip_rect(Rect::from_min_max(ruler.min, lane.max).intersect(ui.clip_rect()));
+    let dim = theme::field().gamma_multiply(0.67);
+    for (a, z) in [(0.0, active.0), (active.1, view.max(active.1) + 1e3)] {
+        if z > a {
+            for r in [ruler, body, lane] {
+                q.rect_filled(Rect::from_x_y_ranges(g.at(a)..=g.at(z), r.y_range()), 0.0, dim);
+            }
+        }
+    }
+    if let Some((a, z)) = v.midi.range {
+        q.rect_filled(
+            Rect::from_x_y_ranges(g.at(a)..=g.at(z), ruler.y_range()),
+            0.0,
+            theme::accent().gamma_multiply(0.24),
+        );
+        for x in [g.at(a), g.at(z)] {
+            q.line_segment([pos2(x, ruler.top()), pos2(x, body.bottom())], Stroke::new(1.0, theme::accent()));
+        }
+    }
     // The playhead, when it is inside this clip.
-    let beat = app.engine.shared().beat();
-    if beat >= at && beat < at + len {
-        let inside = offset + beat - at;
-        let pos = if m.looped { inside % view.max(0.25) } else { inside };
-        let q = ui.painter().with_clip_rect(ruler.union(body).intersect(ui.clip_rect()));
+    if let Some(pos) = c.clip_beat(app.engine.shared().beat()) {
         let x = g.at(pos);
         q.rect_filled(
             Rect::from_min_max(pos2(x - 1.0, ruler.top()), pos2(x + 1.0, body.bottom())),
@@ -640,16 +759,153 @@ fn velocity_color(velocity: u8) -> Color32 {
     theme::midi().fill.lerp_to_gamma(theme::midi().color, 0.45 + 0.55 * t)
 }
 
-/// Wheel: rows; Shift or sideways: along the clip; Ctrl+wheel zooms.
-fn scroll(ui: &Ui, v: &mut View, g: &Grid) {
-    let (d, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
-    v.midi.zoom = (v.midi.zoom * zoom).clamp(1.0, 16.0);
+/// Wheel: rows; Shift or sideways: along the clip. Ctrl+wheel and pinches zoom around the pointer;
+/// two fingers scroll. `over`: the pointer is on the editor, `area`.
+fn scroll(ui: &Ui, v: &mut View, g: &Grid, area: Rect, over: bool) {
+    let fingers = ui.ctx().multi_touch().is_some_and(|m| area.contains(m.start_pos));
+    if let Some(p) = widgets::pinch(ui, area, over) {
+        let beat = g.beat(p.at.x);
+        let zoom = (v.midi.zoom * p.zoom).clamp(1.0, MAX_ZOOM);
+        let px = g.px / v.midi.zoom * zoom;
+        v.midi.zoom = zoom;
+        v.midi.x = beat as f32 * px - (p.at.x - g.rect.left()) - p.pan.x;
+        v.midi.y -= p.pan.y;
+        if fingers {
+            v.midi.drag = None;
+        }
+    }
+    if !over || fingers {
+        return;
+    }
+    // Ours alone: the panel around doesn't scroll too.
+    let d = ui.ctx().input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta));
     if d.x.abs() > d.y.abs() {
         v.midi.x -= d.x;
     } else {
         v.midi.y -= d.y;
     }
-    let _ = g;
+}
+
+/// The ruler: a click puts the song's playhead there, a drag selects time.
+fn time_ruler(ui: &Ui, app: &mut App, v: &mut View, head: &egui::Response, g: &Grid, c: &Clip) {
+    let step = v.midi.grid;
+    let snap = |x: f32| ((g.beat(x) / step).round() * step).clamp(0.0, c.view);
+    if head.drag_started()
+        && let Some(o) = ui.input(|i| i.pointer.press_origin())
+    {
+        v.midi.drag = Some(Drag::Ruler { from: snap(o.x) });
+        v.midi.sel.clear();
+    }
+    if let (Some(Drag::Ruler { from }), Some(at)) = (&v.midi.drag, ui.input(|i| i.pointer.interact_pos())) {
+        let to = snap(at.x);
+        v.midi.range = (to != *from).then(|| (from.min(to), from.max(to)));
+    }
+    if head.clicked()
+        && let Some(at) = head.interact_pointer_pos()
+    {
+        v.midi.range = None;
+        let beat = c.song_beat(snap(at.x));
+        app.engine.seek(beat);
+        v.start = beat;
+    }
+    if head.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+    }
+}
+
+/// The menu of the notes: of the time selection, the notes selected, or the clip.
+fn menu(v: &View, pos: Pos2) -> Menu {
+    let key = widgets::cmd;
+    let paste = item(Icon::Paste, "Paste", Cmd::Notes(Edit::Paste)).key(key("V"));
+    let paste = if v.midi.copied.is_empty() { paste.off("Nothing copied yet").row() } else { paste.row() };
+    let mut rows = Vec::new();
+    if v.midi.range.is_some() || !v.midi.sel.is_empty() {
+        rows.push(item(Icon::Cut, "Cut", Cmd::Notes(Edit::Cut)).key(key("X")).row());
+        rows.push(item(Icon::Copy, "Copy", Cmd::Notes(Edit::Copy)).key(key("C")).row());
+        rows.push(paste);
+        rows.push(item(Icon::Trash, "Delete", Cmd::Notes(Edit::Delete)).key("Del").row());
+    } else {
+        rows.push(paste);
+    }
+    rows.push(Row::Sep);
+    let split = if v.midi.range.is_some() { "Split at edges" } else { "Split at playhead" };
+    rows.push(item(Icon::Split, split, Cmd::Notes(Edit::Split)).key(key("E")).row());
+    rows.push(item(Icon::All, "Select all", Cmd::Notes(Edit::SelectAll)).key(key("A")).row());
+    Menu::new(pos, 230.0, rows)
+}
+
+/// Runs `e` on the clip of the block selected.
+pub(crate) fn run(app: &mut App, v: &mut View, e: Edit) {
+    let Some(i) = app.ui.blocks.first().copied().filter(|_| app.ui.blocks.len() == 1) else { return };
+    let Some(b) = actions::timeline(app).and_then(|t| t.blocks.get(i)).cloned() else { return };
+    let BlockKind::Midi(m) = &b.kind else { return };
+    let map = songs::tempo_map(app);
+    let c = Clip::new(app, i, m, b.at, b.len, b.offset, &map);
+    let list = notes_of(app, &c.file);
+    apply(app, v, &c, &list, e);
+}
+
+fn apply(app: &mut App, v: &mut View, c: &Clip, list: &[Note], e: Edit) {
+    let range = v.midi.range;
+    match e {
+        Edit::SelectAll => {
+            v.midi.range = None;
+            v.midi.sel = (0..list.len()).collect();
+        }
+        Edit::Copy | Edit::Cut => {
+            v.midi.copied = match range {
+                Some((a, z)) => notes::slice(list, a, z),
+                None => {
+                    let picked: Vec<Note> = v.midi.sel.iter().filter_map(|i| list.get(*i).copied()).collect();
+                    let from = picked.iter().map(|n| n.start).fold(f64::INFINITY, f64::min);
+                    picked.into_iter().map(|n| Note { start: n.start - from, ..n }).collect()
+                }
+            };
+            if e == Edit::Cut {
+                clear(app, v, &c.file, list);
+            }
+        }
+        Edit::Delete => clear(app, v, &c.file, list),
+        Edit::Paste => {
+            if v.midi.copied.is_empty() {
+                return;
+            }
+            // At the time selection, else the playhead in this clip, else after the last note.
+            let step = v.midi.grid;
+            let playhead = c.clip_beat(app.engine.shared().beat()).map(|b| (b / step + 1e-6).floor() * step);
+            let last = list.iter().map(|n| n.start + n.len).fold(0.0, f64::max).min(c.view);
+            let at = range.map(|r| r.0).or(playhead).unwrap_or(last);
+            let n = list.len();
+            let mut out = list.to_vec();
+            out.extend(v.midi.copied.iter().map(|x| Note { start: x.start + at, ..*x }));
+            v.midi.sel = (n..out.len()).collect();
+            v.midi.range = None;
+            set_as(app, &c.file, out, "Paste notes");
+        }
+        Edit::Split => {
+            let i = c.i;
+            let cuts: Vec<f64> = match range {
+                Some((a, z)) => vec![c.song_beat(a), c.song_beat(z)],
+                None => vec![app.engine.shared().beat()],
+            };
+            actions::edit(app, v, "Split", "split", |s, sc| {
+                let mut which = vec![i];
+                for beat in cuts {
+                    let added = s.split(sc, &which, beat);
+                    which.extend(added);
+                }
+            });
+            v.midi.range = None;
+        }
+    }
+}
+
+/// Deletes the time selection's notes, cutting those across its edges, else the notes selected.
+fn clear(app: &mut App, v: &mut View, file: &str, list: &[Note]) {
+    match v.midi.range {
+        Some((a, z)) => set_as(app, file, notes::clear(list, a, z), "Delete note"),
+        None => remove(app, v, file, list),
+    }
 }
 
 /// A new note one grid step long, or the note under the pointer gone.
@@ -726,6 +982,7 @@ fn pointer(
         && resp.contains_pointer()
         && let Some(at) = pos
     {
+        v.midi.range = None;
         if v.midi.draw {
             if hit(at).is_none() {
                 v.midi.drag = Some(Drag::Paint { pitch: g.pitch(at.y), last: -1.0 });
@@ -880,7 +1137,7 @@ fn pointer(
     }
     if released && let Some(d) = v.midi.drag.take() {
         match d {
-            Drag::Rect { .. } | Drag::Paint { .. } | Drag::Line | Drag::Pan { .. } => {}
+            Drag::Rect { .. } | Drag::Paint { .. } | Drag::Line | Drag::Pan { .. } | Drag::Ruler { .. } => {}
             _ => {
                 if shown.as_slice() != list {
                     set(app, file, shown.clone());
@@ -900,10 +1157,11 @@ fn pointer(
 }
 
 /// The keys of the note editor.
-fn keys(ui: &Ui, app: &mut App, v: &mut View, file: &str, list: &[Note], view: f64) {
+fn keys(ui: &Ui, app: &mut App, v: &mut View, c: &Clip, list: &[Note]) {
     if v.tl.pane != Pane::Editor || ui.ctx().egui_wants_keyboard_input() || v.menu.is_some() {
         return;
     }
+    let file = c.file.as_str();
     let press = |m: Modifiers, k: Key| ui.input_mut(|i| i.consume_key(m, k));
     let (copy, cut, paste) = ui.input(|i| {
         i.events.iter().fold((false, false, false), |o, e| match e {
@@ -937,9 +1195,12 @@ fn keys(ui: &Ui, app: &mut App, v: &mut View, file: &str, list: &[Note], view: f
     } else if press(ctrl, Key::U) {
         quantize(app, v, file, list);
     } else if press(ctrl, Key::A) {
-        v.midi.sel = (0..list.len()).collect();
+        apply(app, v, c, list, Edit::SelectAll);
+    } else if press(ctrl, Key::E) {
+        apply(app, v, c, list, Edit::Split);
     } else if press(Modifiers::NONE, Key::Escape) {
         v.midi.sel.clear();
+        v.midi.range = None;
     } else if press(Modifiers::NONE, Key::ArrowLeft) {
         shift_sel(app, v, -step, 0, 0.0);
     } else if press(Modifiers::NONE, Key::ArrowRight) {
@@ -967,20 +1228,13 @@ fn keys(ui: &Ui, app: &mut App, v: &mut View, file: &str, list: &[Note], view: f
         v.midi.sel = (n..out.len()).collect();
         set(app, file, out);
     } else if press(Modifiers::NONE, Key::Delete) || press(Modifiers::NONE, Key::Backspace) {
-        remove(app, v, file, list);
-    } else if copy || cut || press(ctrl, Key::C) || press(ctrl, Key::X) {
-        v.midi.copied = v.midi.sel.iter().filter_map(|i| list.get(*i).copied()).collect();
-        if cut {
-            remove(app, v, file, list);
-        }
-    } else if (paste || press(ctrl, Key::V)) && !v.midi.copied.is_empty() {
-        let start = v.midi.copied.iter().map(|n| n.start).fold(f64::INFINITY, f64::min);
-        let end = list.iter().map(|n| n.start + n.len).fold(0.0, f64::max).min(view);
-        let n = list.len();
-        let mut out = list.to_vec();
-        out.extend(v.midi.copied.iter().map(|x| Note { start: x.start - start + end, ..*x }));
-        v.midi.sel = (n..out.len()).collect();
-        set(app, file, out);
+        apply(app, v, c, list, Edit::Delete);
+    } else if cut || press(ctrl, Key::X) {
+        apply(app, v, c, list, Edit::Cut);
+    } else if copy || press(ctrl, Key::C) {
+        apply(app, v, c, list, Edit::Copy);
+    } else if paste || press(ctrl, Key::V) {
+        apply(app, v, c, list, Edit::Paste);
     }
 }
 
@@ -1017,8 +1271,8 @@ fn paint_ruler(p: &Painter, r: Rect, g: &Grid, map: &TempoMap, at: f64, view: f6
     }
 }
 
-/// Rows and grid lines; past the loop it dims.
-fn paint_rows(p: &Painter, g: &Grid, view: f64, looped: Option<f64>) {
+/// Rows and grid lines.
+fn paint_rows(p: &Painter, g: &Grid, view: f64) {
     let r = g.rect;
     if g.rows.is_empty() {
         let first = (g.y / g.row).floor() as i32;
@@ -1066,7 +1320,6 @@ fn paint_rows(p: &Painter, g: &Grid, view: f64, looped: Option<f64>) {
         p.line_segment([pos2(x, r.top()), pos2(x, r.bottom())], Stroke::new(1.0, color));
         beat += step;
     }
-    let _ = looped;
 }
 
 /// Drum names or piano keys.

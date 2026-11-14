@@ -8,7 +8,7 @@ use crate::{Services, View, blocks, browser, list_names, note, say, songs, theme
 use backline_app::{App, Page, is_midi};
 use backline_model::{
     AudioBlock, Block, BlockKind, Curve, MidiBlock, Preset, PresetBlock, Song, TempoBlock, TempoMap, TempoPoint,
-    Timeline, Warp, bar_len, flatten,
+    Timeline, Warp, bar_len, clip_song, flatten, song_dir,
 };
 use egui::{Context, Event, Key, Modifiers, Pos2};
 use serde::{Deserialize, Serialize};
@@ -28,6 +28,8 @@ pub(crate) enum Cmd {
     Copy,
     Paste(Option<Spot>),
     Duplicate,
+    /// Duplicate, each MIDI clip and scene with a copy of its own.
+    DuplicateUnique,
     Delete,
     SelectAll,
     Clear,
@@ -40,6 +42,9 @@ pub(crate) enum Cmd {
     LoopScene(String),
     ReplaceFile,
     ShowInFiles,
+    RenameClip,
+    /// In the MIDI clip editor.
+    Notes(crate::midi::Edit),
     AddPoint,
     MakeFlag,
     // Adding.
@@ -52,6 +57,10 @@ pub(crate) enum Cmd {
     NewScene(Spot),
     // Scenes.
     OpenScene(String),
+    /// A scene of a song, open or not.
+    OpenSongScene(String, String),
+    /// A block of a song, by scene (`None`: the main timeline) and index: opened and selected.
+    ShowBlock(String, Option<String>, usize),
     RenameScene(String),
     DuplicateScene(String),
     DeleteScene(String),
@@ -77,6 +86,7 @@ pub(crate) enum Cmd {
     Reveal(PathBuf),
     RemoveFolder(usize),
     DuplicateClip(String),
+    ShareClip(String),
     DeleteClip(String),
     EditPatch(String),
     DuplicatePatch(String),
@@ -95,6 +105,49 @@ pub(crate) enum Ask {
     },
     DeleteSong(String),
     DeleteClip(String),
+    /// Blocks play clips of another song's folder: copies for this song first?
+    Adopt(Placing),
+}
+
+/// Blocks on their way onto the timeline.
+#[derive(Clone)]
+pub(crate) struct Placing {
+    pub(crate) blocks: Vec<Block>,
+    /// Where the first beat of `blocks` goes.
+    pub(crate) at: f64,
+    /// Where the topmost goes; `None`: the rows they have.
+    pub(crate) row: Option<u32>,
+    /// Paste time: the beats opened for them.
+    pub(crate) time: Option<f64>,
+    pub(crate) label: &'static str,
+    pub(crate) verb: &'static str,
+}
+
+impl Placing {
+    pub(crate) fn one(b: Block, label: &'static str) -> Self {
+        let (at, row) = (b.at, Some(b.row));
+        Self { blocks: vec![Block { at: 0.0, row: 0, ..b }], at, row, time: None, label, verb: "added" }
+    }
+}
+
+/// Puts blocks on the timeline and selects them. Clips that belong to another song ask first.
+pub(crate) fn put(app: &mut App, v: &mut View, p: Placing) {
+    let Some(song) = app.ui.open.clone() else { return };
+    if !app.foreign_clips(&song, &p.blocks).is_empty() {
+        v.ask = Some(Ask::Adopt(p));
+        return;
+    }
+    let Placing { blocks, at, row, time, label, verb } = p;
+    let done = edit(app, v, label, verb, |s, sc| match time {
+        Some(len) => s.paste_time(sc, &blocks, len, at),
+        None => s.paste(sc, &blocks, at, row),
+    });
+    if let Some(added) = done {
+        app.ui.blocks = added;
+        app.ui.range = None;
+        v.tl.pane = Pane::Timeline;
+        v.tl.reveal = Some(timeline::Reveal::Selection);
+    }
 }
 
 /// What Copy put away. On the system clipboard as JSON too, so it travels between windows.
@@ -188,18 +241,11 @@ fn paste(app: &mut App, v: &mut View, spot: Option<Spot>) {
     let Some(clip) = v.tl.clip.clone() else { return };
     let at = spot.map(|s| s.beat).or(app.ui.range.map(|r| r.0)).unwrap_or(app.engine.shared().beat());
     let row = spot.map(|s| s.row);
-    if let Some(added) = edit(app, v, "Paste", "pasted", |s, sc| s.paste(sc, &clip.blocks, at, row)) {
-        app.ui.blocks = added;
-        app.ui.range = None;
-    }
+    put(app, v, Placing { blocks: clip.blocks, at, row, time: None, label: "Paste", verb: "pasted" });
 }
 
 fn add(app: &mut App, v: &mut View, b: Block, spot: Spot) {
-    let b = Block { at: 0.0, row: 0, ..b };
-    if let Some(added) = edit(app, v, "Add block", "added", |s, sc| s.paste(sc, &[b], spot.beat, Some(spot.row))) {
-        app.ui.blocks = added;
-        app.ui.range = None;
-    }
+    put(app, v, Placing::one(Block { at: spot.beat, row: spot.row, ..b }, "Add block"));
 }
 
 /// The patch new MIDI clips play through: the one the song's MIDI clips use, else the first that
@@ -301,7 +347,9 @@ pub(crate) fn run(ctx: &Context, app: &mut App, v: &mut View, services: &Service
             app.ui.blocks.clear();
             app.ui.range = None;
         }
-        Cmd::Duplicate => duplicate(app, v),
+        Cmd::Notes(e) => crate::midi::run(app, v, e),
+        Cmd::Duplicate => duplicate(app, v, false),
+        Cmd::DuplicateUnique => duplicate(app, v, true),
         Cmd::Split => split(app, v),
         Cmd::Group => {
             let Some(name) = app.ui.open.as_ref().and_then(|s| app.project.songs.get(s)).map(Song::next_scene_name)
@@ -328,18 +376,7 @@ pub(crate) fn run(ctx: &Context, app: &mut App, v: &mut View, services: &Service
                 }
             }
         }
-        Cmd::MakeUnique => {
-            if let [i] = selected(app).as_slice() {
-                let i = *i;
-                let is_scene =
-                    timeline(app).and_then(|t| t.blocks.get(i)).is_some_and(|b| matches!(b.kind, BlockKind::Scene(_)));
-                if is_scene {
-                    edit(app, v, "Make unique", "made unique", |s, sc| s.make_unique(sc, i));
-                } else {
-                    make_clip_unique(app, v, i);
-                }
-            }
-        }
+        Cmd::MakeUnique => make_unique(app, v, &selected(app), "Make unique"),
         Cmd::Deactivate => {
             let which = selected(app);
             edit(app, v, "Deactivate", "changed", |s, sc| {
@@ -381,16 +418,17 @@ pub(crate) fn run(ctx: &Context, app: &mut App, v: &mut View, services: &Service
         }
         Cmd::ReplaceFile => replace_file(app, v, services),
         Cmd::ShowInFiles => {
-            let file = selected(app).first().and_then(|i| timeline(app)?.blocks.get(*i)).and_then(|b| match &b.kind {
-                BlockKind::Audio(a) => Some(a.file.clone()),
-                BlockKind::Midi(m) => Some(m.file.clone()),
-                _ => None,
-            });
-            if let Some(f) = file {
-                v.file = Some(app.project.root.join(f));
+            if let Some(f) = one_selected(app).as_ref().and_then(clip_file) {
+                v.file = Some(app.project.root.join(&f));
                 v.tl.pane = Pane::Files;
                 (v.files_hidden, v.files_open) = (false, true);
-                browser::reveal(ctx, v, "clips");
+                browser::reveal_clip(ctx, v, &f);
+            }
+        }
+        Cmd::RenameClip => {
+            if let Some(f) = one_selected(app).as_ref().and_then(clip_file) {
+                v.tl.editor_hidden = false;
+                widgets::start_rename(ctx, "clip", &file_stem(&f));
             }
         }
         Cmd::AddPoint => each_tempo(app, v, |t, beat| {
@@ -416,8 +454,8 @@ pub(crate) fn run(ctx: &Context, app: &mut App, v: &mut View, services: &Service
         }
         Cmd::AddMidi(spot) => {
             let map = tempo(app);
-            let base = app.ui.open.clone().unwrap_or_else(|| "MIDI clip".into());
-            let file = app.new_midi_clip(&base);
+            let Some(song) = app.ui.open.clone() else { return };
+            let file = app.new_midi_clip(&song);
             let kind = BlockKind::Midi(MidiBlock { file, patch: midi_patch(app), ..Default::default() });
             add(app, v, Block::new(0, 0.0, bar_len(map.sig_at(spot.beat)), kind), spot);
         }
@@ -478,11 +516,8 @@ pub(crate) fn run(ctx: &Context, app: &mut App, v: &mut View, services: &Service
         Cmd::PasteTime => {
             let Some(clip) = v.tl.clip.clone() else { return };
             let at = app.ui.range.map_or(app.engine.shared().beat(), |r| r.0);
-            let done = edit(app, v, "Paste time", "pasted", |s, sc| s.paste_time(sc, &clip.blocks, clip.len, at));
-            if let Some(added) = done {
-                app.ui.blocks = added;
-                app.ui.range = None;
-            }
+            let time = Some(clip.len);
+            put(app, v, Placing { blocks: clip.blocks, at, row: None, time, label: "Paste time", verb: "pasted" });
         }
         Cmd::DuplicateTime => {
             if let Some((a, z)) = app.ui.range {
@@ -532,12 +567,10 @@ pub(crate) fn files(ctx: &Context, app: &mut App, v: &mut View, c: Cmd) {
         Cmd::OpenSong(name) => {
             app.set_page(Page::Songs);
             app.open_song(&name);
-            timeline::home(&mut v.tl);
         }
         Cmd::ImportSong(dir, name) => match app.import_song(&dir, &name) {
             Ok(done) => {
                 app.set_page(Page::Songs);
-                timeline::home(&mut v.tl);
                 v.folders.insert("songs".into(), true);
                 if !done.patches.is_empty() || done.clips > 0 {
                     say(v, added_text(app, &done));
@@ -550,10 +583,17 @@ pub(crate) fn files(ctx: &Context, app: &mut App, v: &mut View, c: Cmd) {
         Cmd::ToSetlist(list, song) => app.add_to_setlist(&list, &song),
         Cmd::RenameFile(path) => browser::start_rename(ctx, &path),
         Cmd::DuplicateClip(rel) => {
-            if let Err(e) = app.copy_clip(&rel) {
+            if let Err(e) = app.copy_clip(&rel, None) {
                 app.message = Some(e);
             }
         }
+        Cmd::ShareClip(rel) => match app.share_clip(&rel) {
+            Ok(new) => {
+                v.file = Some(app.project.root.join(&new));
+                browser::reveal_clip(ctx, v, &new);
+            }
+            Err(e) => app.message = Some(e),
+        },
         Cmd::DeleteClip(rel) => v.ask = Some(Ask::DeleteClip(rel)),
         Cmd::EditPatch(name) => {
             app.ui.preset = Some(name);
@@ -588,6 +628,25 @@ pub(crate) fn files(ctx: &Context, app: &mut App, v: &mut View, c: Cmd) {
             let song = app.ui.open.clone();
             app.cue(song.as_deref(), Some(&name));
         }
+        Cmd::ShowBlock(song, scene, i) => {
+            app.set_page(Page::Songs);
+            if app.ui.open.as_ref() != Some(&song) {
+                app.open_song(&song);
+            }
+            if app.ui.scene != scene {
+                app.cue(Some(&song), scene.as_deref());
+            }
+            app.ui.blocks = vec![i];
+            app.ui.range = None;
+            v.tl.reveal = Some(timeline::Reveal::Selection);
+        }
+        Cmd::OpenSongScene(song, name) => {
+            app.set_page(Page::Songs);
+            if app.ui.open.as_ref() != Some(&song) {
+                app.open_song(&song);
+            }
+            app.cue(Some(&song), Some(&name));
+        }
         Cmd::RenameScene(name) => name_scene(v, &name),
         Cmd::DuplicateScene(name) => {
             edit(app, v, "Duplicate scene", "duplicated", |s, _| s.duplicate_scene(&name));
@@ -614,7 +673,7 @@ fn added_text(app: &App, done: &backline_app::Imported) -> String {
     format!("Added {} to {}, with {}", done.song, app.project.name(), list_names(&with))
 }
 
-fn duplicate(app: &mut App, v: &mut View) {
+fn duplicate(app: &mut App, v: &mut View, unique: bool) {
     let done = if let Some((a, z)) = app.ui.range {
         edit(app, v, "Duplicate", "duplicated", |s, sc| {
             let blocks = s.extract(sc, a, z);
@@ -630,8 +689,12 @@ fn duplicate(app: &mut App, v: &mut View) {
         })
     };
     if let Some(added) = done {
+        if unique {
+            make_unique(app, v, &added, "Duplicate");
+        }
         app.ui.blocks = added;
         app.ui.range = None;
+        v.tl.reveal = Some(timeline::Reveal::Selection);
     }
 }
 
@@ -653,27 +716,55 @@ fn split(app: &mut App, v: &mut View) {
     }
 }
 
-/// This block gets a copy of its clip.
-fn make_clip_unique(app: &mut App, v: &mut View, i: usize) {
-    let file = timeline(app).and_then(|t| t.blocks.get(i)).and_then(|b| match &b.kind {
-        BlockKind::Midi(m) => Some(m.file.clone()),
-        BlockKind::Audio(a) => Some(a.file.clone()),
-        _ => None,
-    });
-    let Some(file) = file else { return };
-    app.open_notes(&file);
-    match app.copy_clip(&file) {
-        Ok(new) => {
-            edit(app, v, "Make unique", "made unique", |s, sc| {
-                match s.timeline_mut(sc).and_then(|t| t.blocks.get_mut(i)).map(|b| &mut b.kind) {
-                    Some(BlockKind::Midi(m)) => m.file = new,
-                    Some(BlockKind::Audio(a)) => a.file = new,
-                    _ => {}
-                }
-            });
+/// Blocks `which` get their own: a MIDI clip a copy of its notes in the song's folder, a scene a
+/// copy of the scene. `label`: the undo step, which an edit just made with it joins.
+fn make_unique(app: &mut App, v: &mut View, which: &[usize], label: &'static str) {
+    let Some(song) = app.ui.open.clone() else { return };
+    let Some(t) = timeline(app) else { return };
+    let files: Vec<(usize, String)> = which
+        .iter()
+        .filter_map(|i| match &t.blocks.get(*i)?.kind {
+            BlockKind::Midi(m) => Some((*i, m.file.clone())),
+            _ => None,
+        })
+        .collect();
+    let mut copies = Vec::with_capacity(files.len());
+    for (i, file) in files {
+        app.open_notes(&file);
+        match app.copy_clip(&file, Some(&song_dir(&song))) {
+            Ok(new) => copies.push((i, new)),
+            Err(e) => {
+                app.message = Some(e);
+                return;
+            }
         }
-        Err(e) => app.message = Some(e),
     }
+    let which = which.to_vec();
+    edit(app, v, label, "made unique", |s, sc| {
+        for (i, new) in copies {
+            if let Some(BlockKind::Midi(m)) = s.timeline_mut(sc).and_then(|t| t.blocks.get_mut(i)).map(|b| &mut b.kind)
+            {
+                m.file = new;
+            }
+        }
+        for i in which {
+            s.make_unique(sc, i);
+        }
+    });
+}
+
+/// The file a clip block plays.
+pub(crate) fn clip_file(b: &Block) -> Option<String> {
+    match &b.kind {
+        BlockKind::Audio(a) => Some(a.file.clone()),
+        BlockKind::Midi(m) => Some(m.file.clone()),
+        _ => None,
+    }
+}
+
+/// A clip's name without its extension: what renaming it types over.
+pub(crate) fn file_stem(file: &str) -> String {
+    std::path::Path::new(file).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// Swaps the file of the selected clips.
@@ -710,11 +801,29 @@ pub(crate) fn span_text(map: &TempoMap, a: f64, z: f64) -> String {
     format!("Bars {} to {}", map.bar_beat(a + 1e-9).0, map.bar_beat(z - 1e-9).0 + 1)
 }
 
-fn std_rows(rows: &mut Vec<Row>) {
+/// Cut, Copy, Duplicate, Delete. `linked`: what's selected can share what it plays (MIDI clips,
+/// scenes), so Duplicate says which way.
+fn std_rows(rows: &mut Vec<Row>, linked: bool) {
     rows.push(item(Icon::Cut, "Cut", Cmd::Cut).key(key("X")).row());
     rows.push(item(Icon::Copy, "Copy", Cmd::Copy).key(key("C")).row());
-    rows.push(item(Icon::Duplicate, "Duplicate", Cmd::Duplicate).key(key("D")).row());
+    if linked {
+        rows.push(item(Icon::Duplicate, "Duplicate linked", Cmd::Duplicate).key(key("D")).row());
+        rows.push(item(Icon::Duplicate, "Duplicate unique", Cmd::DuplicateUnique).key(alt_key("D")).row());
+    } else {
+        rows.push(item(Icon::Duplicate, "Duplicate", Cmd::Duplicate).key(key("D")).row());
+    }
     rows.push(item(Icon::Trash, "Delete", Cmd::Delete).key("Del").row());
+}
+
+/// How many blocks of the project play clip `file`.
+pub(crate) fn plays(app: &App, file: &str) -> usize {
+    let timelines = app.project.songs.values().flat_map(|s| std::iter::once(&s.main).chain(s.scenes.values()));
+    timelines.flat_map(|t| &t.blocks).filter(|b| clip_file(b).as_deref() == Some(file)).count()
+}
+
+/// Whether a block shares what it plays with its copies.
+fn links(b: &Block) -> bool {
+    matches!(b.kind, BlockKind::Midi(_) | BlockKind::Scene(_))
 }
 
 fn group_row() -> Row {
@@ -730,6 +839,10 @@ fn shift_key(k: &str) -> String {
     if cfg!(target_os = "macos") { format!("⌘Shift+{k}") } else { format!("Ctrl+Shift+{k}") }
 }
 
+fn alt_key(k: &str) -> String {
+    if cfg!(target_os = "macos") { format!("⌘Option+{k}") } else { format!("Ctrl+Alt+{k}") }
+}
+
 /// The menu of an empty spot.
 pub(crate) fn empty_menu(app: &App, v: &View, pos: Pos2, spot: Spot, services: &Services) -> Menu {
     let patches: Vec<Row> = app
@@ -738,10 +851,11 @@ pub(crate) fn empty_menu(app: &App, v: &View, pos: Pos2, spot: Spot, services: &
         .into_iter()
         .map(|n| item(Icon::Keyboard, &n, Cmd::AddPatch(n.clone(), spot)).row())
         .collect();
+    let song_name = app.ui.open.clone().unwrap_or_default();
     let mut audio: Vec<Row> = app
         .clips
         .iter()
-        .filter(|c| !is_midi(c))
+        .filter(|c| !is_midi(c) && clip_song(c).is_none_or(|s| s == song_name))
         .map(|c| item(Icon::Audio, songs::stem(c), Cmd::AddClip(c.clone(), spot)).row())
         .collect();
     if services.pick_file.is_some() {
@@ -838,9 +952,17 @@ pub(crate) fn block_menu(app: &App, pos: Pos2) -> Option<Menu> {
             BlockKind::Audio(_) | BlockKind::Midi(_) => {
                 let looped = matches!(&b.kind, BlockKind::Audio(a) if a.looped)
                     || matches!(&b.kind, BlockKind::Midi(m) if m.looped);
+                rows.push(Row::Title(block_name(b)));
+                rows.push(item(Icon::Pencil, "Rename", Cmd::RenameClip).key(key("R")).row());
+                if let BlockKind::Midi(m) = &b.kind {
+                    let unique = item(Icon::Duplicate, "Make unique", Cmd::MakeUnique);
+                    let shared = plays(app, &m.file) > 1;
+                    rows.push(if shared { unique.row() } else { unique.off("No other block plays its notes").row() });
+                }
+                rows.push(Row::Sep);
                 rows.push(split_row(app, song, &which, &map));
                 rows.push(Row::Sep);
-                std_rows(&mut rows);
+                std_rows(&mut rows, links(b));
                 rows.push(Row::Sep);
                 rows.push(group_row());
                 rows.push(item(Icon::Loop, "Loop", Cmd::ToggleLoop).check(looped).row());
@@ -848,7 +970,7 @@ pub(crate) fn block_menu(app: &App, pos: Pos2) -> Option<Menu> {
                 rows.push(Row::Sep);
                 rows.push(item(Icon::Replace, "Replace file…", Cmd::ReplaceFile).row());
                 rows.push(item(Icon::Search, "Show in Files", Cmd::ShowInFiles).row());
-                return Some(Menu::new(pos, 250.0, rows));
+                return Some(Menu::new(pos, 270.0, rows));
             }
             BlockKind::Scene(name) => {
                 let uses: Vec<String> =
@@ -865,7 +987,7 @@ pub(crate) fn block_menu(app: &App, pos: Pos2) -> Option<Menu> {
                 rows.push(item(Icon::Ungroup, "Ungroup", Cmd::Ungroup).key(shift_key("G")).row());
                 rows.push(Row::Sep);
                 rows.push(split_row(app, song, &which, &map));
-                std_rows(&mut rows);
+                std_rows(&mut rows, true);
                 rows.push(Row::Sep);
                 let looped = song.scenes.get(name).is_some_and(|t| t.looped);
                 rows.push(item(Icon::Loop, "Loop", Cmd::ToggleLoop).check(looped).row());
@@ -882,7 +1004,7 @@ pub(crate) fn block_menu(app: &App, pos: Pos2) -> Option<Menu> {
                     rows.push(item(Icon::Point, "Add point", Cmd::AddPoint).row());
                 }
                 rows.push(Row::Sep);
-                std_rows(&mut rows);
+                std_rows(&mut rows, false);
                 rows.push(Row::Sep);
                 rows.push(deactivate_row(off));
                 return Some(Menu::new(pos, 270.0, rows));
@@ -891,7 +1013,7 @@ pub(crate) fn block_menu(app: &App, pos: Pos2) -> Option<Menu> {
                 rows.push(Row::Title(p.name.clone()));
                 rows.push(item(Icon::Open, "Edit patch", Cmd::EditPatch(p.name.clone())).row());
                 rows.push(Row::Sep);
-                std_rows(&mut rows);
+                std_rows(&mut rows, false);
                 rows.push(Row::Sep);
                 rows.push(deactivate_row(off));
                 return Some(Menu::new(pos, 240.0, rows));
@@ -901,7 +1023,7 @@ pub(crate) fn block_menu(app: &App, pos: Pos2) -> Option<Menu> {
     rows.push(Row::Title(format!("{} blocks", which.len())));
     rows.push(split_row(app, song, &which, &map));
     rows.push(Row::Sep);
-    std_rows(&mut rows);
+    std_rows(&mut rows, which.iter().filter_map(|i| t.blocks.get(*i)).any(links));
     rows.push(Row::Sep);
     rows.push(group_row());
     rows.push(deactivate_row(off));
@@ -987,6 +1109,8 @@ pub(crate) fn keys(ctx: &Context, app: &mut App, v: &mut View, services: &Servic
     let delete_keys = |m: Modifiers| press(m, Key::Delete) || press(m, Key::Backspace);
     if press(both, Key::D) {
         c = Some(Cmd::DuplicateTime);
+    } else if press(ctrl | Modifiers::ALT, Key::D) {
+        c = Some(Cmd::DuplicateUnique);
     } else if press(ctrl, Key::D) {
         c = Some(Cmd::Duplicate);
     } else if delete_keys(both) {
@@ -1028,17 +1152,19 @@ pub(crate) fn keys(ctx: &Context, app: &mut App, v: &mut View, services: &Servic
     } else if press(Modifiers::NONE, Key::Minus) {
         v.tl.zoom = (v.tl.zoom / 1.25).max(timeline::MIN_ZOOM);
     } else if press(ctrl, Key::R) {
-        if let Some(BlockKind::Scene(s)) = one_selected(app).map(|b| b.kind) {
-            c = Some(Cmd::RenameScene(s));
+        match one_selected(app).map(|b| b.kind) {
+            Some(BlockKind::Scene(s)) => c = Some(Cmd::RenameScene(s)),
+            Some(BlockKind::Audio(_) | BlockKind::Midi(_)) => c = Some(Cmd::RenameClip),
+            _ => {}
         }
     } else if press(Modifiers::NONE, Key::Enter) {
         if let Some(BlockKind::Scene(s)) = one_selected(app).map(|b| b.kind) {
             c = Some(Cmd::OpenScene(s));
         }
     } else if press(Modifiers::NONE, Key::ArrowLeft) {
-        nudge(app, v, -1.0);
+        arrow(app, v, -1.0);
     } else if press(Modifiers::NONE, Key::ArrowRight) {
-        nudge(app, v, 1.0);
+        arrow(app, v, 1.0);
     }
     if let Some(c) = c {
         run(ctx, app, v, services, c);
@@ -1064,7 +1190,20 @@ fn one_selected(app: &App) -> Option<Block> {
     }
 }
 
-/// ← → move what's selected one grid step.
+/// ← → move what's selected a grid step; the playhead once the ruler was clicked, or with nothing
+/// selected.
+fn arrow(app: &mut App, v: &mut View, dir: f64) {
+    if !v.tl.arrows_playhead && !app.ui.blocks.is_empty() {
+        nudge(app, v, dir);
+        return;
+    }
+    let beat = timeline::step(&v.tl, &tempo(app), app.engine.shared().beat(), dir);
+    app.engine.seek(beat);
+    v.start = beat;
+    v.tl.reveal = Some(timeline::Reveal::Beat(beat));
+}
+
+/// Moves what's selected one grid step.
 fn nudge(app: &mut App, v: &mut View, dir: f64) {
     let map = tempo(app);
     let which = selected(app);
@@ -1096,6 +1235,7 @@ pub(crate) fn dialogs(ctx: &Context, app: &mut App, v: &mut View) {
                 say(v, format!("Deleted {name}"));
             });
         }
+        Some(Ask::Adopt(p)) => adopt(ctx, app, v, p.clone()),
         Some(Ask::DeleteClip(rel)) => {
             let rel = rel.clone();
             let songs_using = app.clip_songs(&rel);
@@ -1109,6 +1249,45 @@ pub(crate) fn dialogs(ctx: &Context, app: &mut App, v: &mut View) {
                 Err(e) => app.message = Some(e),
             });
         }
+        None => {}
+    }
+}
+
+/// Clips of another song's folder: a copy for this song, or nothing.
+fn adopt(ctx: &Context, app: &mut App, v: &mut View, mut p: Placing) {
+    let song = app.ui.open.clone().unwrap_or_default();
+    let clips = app.foreign_clips(&song, &p.blocks);
+    let names: Vec<String> = clips.iter().map(|c| songs::stem(c)).collect();
+    let mut owners: Vec<String> = clips.iter().filter_map(|c| clip_song(c)).map(String::from).collect();
+    owners.dedup();
+    let (verb, yes) = if clips.len() == 1 { ("belongs", "Make a copy") } else { ("belong", "Make copies") };
+    let mut answer = None;
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(18);
+    let modal = egui::Modal::new(egui::Id::unique("adopt_clips")).frame(frame).show(ctx, |ui| {
+        let keys = widgets::Confirm::read(ui, "adopt");
+        ui.set_width(380.0);
+        ui.spacing_mut().item_spacing.y = 10.0;
+        ui.label(theme::t(format!("Copy into {song}?"), 16.0, 650.0));
+        let body = format!("{} {verb} to {}.", list_names(&names), list_names(&owners));
+        ui.add(egui::Label::new(theme::t(body, 13.5, 400.0).color(theme::text2())).wrap());
+        ui.add_space(4.0);
+        ui.horizontal(|ui| answer = keys.buttons_as(ui, yes, false));
+    });
+    if modal.should_close() && answer.is_none() {
+        answer = Some(false);
+    }
+    match answer {
+        Some(true) => {
+            v.ask = None;
+            match app.adopt_clips(&song, &mut p.blocks) {
+                Ok(()) => {
+                    put(app, v, p);
+                    say(v, format!("Copied {} into {song}", list_names(&names)));
+                }
+                Err(e) => app.message = Some(e),
+            }
+        }
+        Some(false) => v.ask = None,
         None => {}
     }
 }

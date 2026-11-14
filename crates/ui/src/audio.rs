@@ -13,6 +13,8 @@ use std::collections::HashMap;
 const SIDE: f32 = 236.0;
 const TOOLS: f32 = 48.0;
 const RULER: f32 = 24.0;
+/// The least height the editor needs: warp, the ruler, a waveform.
+pub(crate) const LEAST: f32 = TOOLS + RULER + 10.0 + 120.0 + 12.0;
 
 /// A drag on the waveform.
 #[derive(Clone, Copy, PartialEq)]
@@ -61,7 +63,7 @@ pub(crate) fn editor(ui: &mut Ui, app: &mut App, v: &mut View, song: &str, b: &m
         },
     );
     let BlockKind::Audio(a) = &mut b.kind else { return };
-    if height < 240.0 || ui.available_width() < 560.0 {
+    if ui.available_width() < 560.0 {
         egui::ScrollArea::horizontal().id_salt("audio_row").show(ui, |ui| {
             egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
                 ui.horizontal(|ui| {

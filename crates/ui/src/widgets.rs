@@ -29,6 +29,27 @@ pub fn region<R>(ui: &mut Ui, rect: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
     add(&mut child)
 }
 
+/// A pinch: how much it zooms, around where, and how far its fingers moved together.
+pub struct Pinch {
+    pub zoom: f32,
+    pub at: egui::Pos2,
+    pub pan: egui::Vec2,
+}
+
+/// A pinch on `rect`: fingers that came down on it, or else a trackpad pinch or Ctrl+wheel with the
+/// pointer on it (`hovered`).
+pub fn pinch(ui: &Ui, rect: Rect, hovered: bool) -> Option<Pinch> {
+    if let Some(m) = ui.ctx().multi_touch() {
+        return rect.contains(m.start_pos).then_some(Pinch {
+            zoom: m.zoom_delta,
+            at: m.center_pos,
+            pan: m.translation_delta,
+        });
+    }
+    let (zoom, at) = ui.input(|i| (i.zoom_delta(), i.pointer.hover_pos()));
+    (hovered && (zoom - 1.0).abs() > 1e-3).then_some(Pinch { zoom, at: at?, pan: egui::Vec2::ZERO })
+}
+
 /// Whether the window lays out for fingers.
 pub fn touch(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(egui::Id::unique("touch"))).unwrap_or(false)
@@ -367,10 +388,15 @@ impl Confirm {
 
     /// Cancel and `danger`, right-aligned. Returns `true` to go ahead, `false` to cancel.
     pub fn buttons(self, ui: &mut Ui, danger: &str) -> Option<bool> {
+        self.buttons_as(ui, danger, true)
+    }
+
+    /// Cancel and `yes`, red when `red`.
+    pub fn buttons_as(self, ui: &mut Ui, yes: &str, red: bool) -> Option<bool> {
         let mut out = self.enter.then_some(self.on_confirm);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if dialog_button(ui, danger, true, self.on_confirm).clicked() {
+            if dialog_button(ui, yes, red, self.on_confirm).clicked() {
                 out = Some(true);
             }
             if dialog_button(ui, "Cancel", false, !self.on_confirm).clicked() {
@@ -452,6 +478,16 @@ struct Renaming {
 }
 
 /// Turns the [`editable_title`] named `salt` into a field (from a menu, say).
+/// Selects all of text field `id`'s `text`, so typing replaces it.
+pub fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+    if let Some(mut state) = TextEdit::load_state(ctx, id) {
+        let all =
+            egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+        state.cursor.set_char_range(Some(all));
+        state.store(ctx, id);
+    }
+}
+
 pub fn start_rename(ctx: &egui::Context, salt: &str, name: &str) {
     let state = Renaming { buf: name.to_string(), started: false, of: name.to_string() };
     ctx.data_mut(|d| d.insert_temp(rename_id(salt), state));
@@ -464,6 +500,21 @@ pub fn renaming(ctx: &egui::Context, salt: &str) -> bool {
 /// A title with a pencil that turns it into a field. Returns the new name once the user
 /// commits a valid change (Enter or clicking away; Esc cancels).
 pub fn editable_title(ui: &mut Ui, salt: &str, name: &str, size: f32) -> Option<String> {
+    match title_field(ui, salt, name, size) {
+        Some(out) => out,
+        None => {
+            ui.label(theme::tw(name, size, 700.0, 92.0));
+            if icon_button_sized(ui, Icon::Pencil, "Rename", 28.0, theme::text3()).clicked() {
+                start_rename(ui.ctx(), salt, name);
+            }
+            None
+        }
+    }
+}
+
+/// While `name` is being renamed ([`start_rename`]), its field: `Some` of the new name once the
+/// user commits a valid change. `None`: not renaming.
+pub fn title_field(ui: &mut Ui, salt: &str, name: &str, size: f32) -> Option<Option<String>> {
     let id = rename_id(salt);
     // A rename of something else (the selection changed meanwhile) is dropped.
     let editing = ui.data(|d| d.get_temp::<Renaming>(id)).filter(|r| r.of == name);
@@ -471,10 +522,7 @@ pub fn editable_title(ui: &mut Ui, salt: &str, name: &str, size: f32) -> Option<
     match editing {
         None => {
             ui.data_mut(|d| d.remove::<Renaming>(id));
-            ui.label(theme::tw(name, size, 700.0, 92.0));
-            if icon_button_sized(ui, Icon::Pencil, "Rename", 28.0, theme::text3()).clicked() {
-                start_rename(ui.ctx(), salt, name);
-            }
+            return None;
         }
         Some(mut state) => {
             let focused = Frame::new()
@@ -487,6 +535,7 @@ pub fn editable_title(ui: &mut Ui, salt: &str, name: &str, size: f32) -> Option<
             let r = ui.add(field);
             if !state.started {
                 r.request_focus();
+                select_all(ui.ctx(), r.id, &state.buf);
             }
             if state.started && !r.has_focus() {
                 ui.data_mut(|d| d.remove::<Renaming>(id));
@@ -501,7 +550,7 @@ pub fn editable_title(ui: &mut Ui, salt: &str, name: &str, size: f32) -> Option<
             }
         }
     }
-    out
+    Some(out)
 }
 
 /// An on/off switch.

@@ -9,7 +9,14 @@ gestures and keys, where it has them.
 
 Songs open from Files: double-click or Enter. The page starts empty each session. Sections behave
 like tabs: leaving one and coming back finds it as it was, Files too. Tab switches Songs and
-Patches.
+Patches. Files selects what the timeline selects: one clip, scene or patch change.
+
+A song in Files opens like a folder onto its scenes and the clips in its folder. Those clips are
+the song's own: dragged into another song, they come in as a copy, after asking. Clips holds the
+clips every song can play, such as count-ins and risers; Move to Clips puts a song's clip there. New
+MIDI clips, unique copies and files dropped in from outside the project go into the song's folder.
+A clip of the project no block plays is tagged Unused. Selected, a clip lists under Files where it
+plays, the first three, then "more"; a click on one opens it there.
 
 A song in a folder added to Files is read-only. Opening it copies it into the project with its
 clips and the patches the project lacks. A patch with the same name and other content comes in as
@@ -21,14 +28,17 @@ clips and the patches the project lacks. A patch with the same name and other co
 |---|---|
 | Click, Ctrl+click, Shift+click | Select, add or remove, first to last on the lanes between |
 | Drag on empty space | Selection rectangle |
-| Drag a block | Move all that's selected. Alt: no snap. Ctrl: a copy |
+| Drag a block | Move all that's selected. Alt: no snap. Ctrl or Shift: a copy |
 | Drag a block's edge | Trim it; a scene use too, so it plays part of its scene, or repeats it if the scene loops |
 | Right-click | Menu: of the selection, of that block, of the time selection, of the spot, marked with a line |
 | Middle-drag | Scroll, on the timeline and in a MIDI clip |
-| Click on the ruler | Playhead |
+| Click on the ruler | Playhead; ← → then move it a grid step |
 | Drag on the ruler | Time selection over every lane; the playhead goes to its start |
 
 On macOS, Cmd replaces Ctrl, and for dragging Cmd means no snap and Option a copy.
+
+Each scene keeps its own zoom and scroll. With Play from Last start, stopping puts the playhead back
+where play started. Duplicate and Paste scroll to what they added.
 
 ## Time selection
 
@@ -60,14 +70,15 @@ counts changes you can't see.
 | Ctrl+Alt+B, Ctrl+F, Ctrl+Alt+3 | Files, search Files, block editor |
 | Space, Shift+Space, Home | Play or stop, play on, to the start |
 | Ctrl+L | Loop the time selection |
-| Ctrl+X, C, V, D, Del | Cut, copy, paste, duplicate, delete |
+| Ctrl+X, C, V, Del | Cut, copy, paste, delete |
+| Ctrl+D, Ctrl+Alt+D | Duplicate linked (a copy plays the same notes or scene), duplicate unique |
 | Ctrl+A, Esc | Select all, clear |
 | Ctrl+E | Split at the playhead, or the time selection's edges |
 | Ctrl+G, Ctrl+Shift+G | Group to scene, ungroup |
-| Ctrl+R, Enter | Rename a scene, open it |
+| Ctrl+R, Enter | Rename a scene or clip, open a scene |
 | 0 | Deactivate |
 | Ctrl+Shift+M | Add an empty MIDI clip |
-| ← → | Nudge by a grid step |
+| ← → | Nudge by a grid step; the playhead after a click on the ruler, or with nothing selected |
 | Ctrl+I | Insert silence |
 | Ctrl+Shift+X, V, D, Del | Cut, paste, duplicate, delete time |
 | Ctrl+1, Ctrl+2, Ctrl+3, Ctrl+4 | Narrower grid, wider grid, triplets, snap on or off |
@@ -77,6 +88,15 @@ In a MIDI clip: B draws, double-click adds or deletes a note, Alt+drag changes v
 notes (Shift+↑ ↓ an octave, Shift+← → length), Ctrl+U quantizes, Ctrl+Shift+U opens its settings.
 Piano keys and drum names play while pressed. Clicking, adding or moving a note plays it, unless the
 headphones are off.
+
+The clip editor shows the whole clip and dims what the block doesn't play; a block picked anew
+fills the width with what plays. Click its name to rename the file. On its ruler a click moves the
+song's playhead, a drag selects time: Ctrl+X, C and Del act on what sounds in it, cutting notes at
+its edges, and Ctrl+E splits the block there. Paste goes to the time selection, else the playhead
+in the clip, else after the last note; copied notes stay copied as other clips open. Ctrl+wheel and
+pinches zoom around the pointer.
+
+A panel too low for a clip's editor scrolls.
 
 ## Clip tempo
 
@@ -103,4 +123,7 @@ while the song plays.
 | Ctrl+click, rectangle | Select on, then tap or drag; or hold one block and tap others |
 | Drag an edge | Its grab handle |
 | Wheel | One finger on empty space |
-| Ctrl+wheel | Pinch |
+| Ctrl+wheel | Pinch, on the timeline and in a MIDI clip |
+
+A trackpad pinch zooms on macOS and in the browser. On Linux the window toolkit (winit) doesn't
+report one; Ctrl+wheel does the same.

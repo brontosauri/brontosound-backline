@@ -164,6 +164,34 @@ pub fn invert(notes: &mut [Note]) {
     }
 }
 
+/// What of `notes` sounds in `a..z`, from `a`: notes across an edge are cut there.
+pub fn slice(notes: &[Note], a: f64, z: f64) -> Vec<Note> {
+    let mut out = Vec::new();
+    for n in notes {
+        let (s, e) = (n.start.max(a), (n.start + n.len).min(z));
+        if e - s > 1e-9 {
+            out.push(Note { start: s - a, len: e - s, ..*n });
+        }
+    }
+    out
+}
+
+/// `notes` with `a..z` silent: notes across an edge keep what's outside.
+pub fn clear(notes: &[Note], a: f64, z: f64) -> Vec<Note> {
+    let mut out = Vec::new();
+    for n in notes {
+        let end = n.start + n.len;
+        if n.start < a - 1e-9 {
+            out.push(Note { len: end.min(a) - n.start, ..*n });
+        }
+        if end > z + 1e-9 {
+            let s = n.start.max(z);
+            out.push(Note { start: s, len: end - s, ..*n });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -199,6 +227,13 @@ mod tests {
         assert_eq!(n.first().map(|x| x.start), Some(1.5));
         set_velocity(&mut n, 40);
         assert!(n.iter().all(|x| x.velocity == 40));
+    }
+
+    #[test]
+    fn a_stretch_is_copied_and_cleared_cutting_across_its_edges() {
+        let n = vec![note(0.0, 2.0, 60), note(2.5, 0.5, 62), note(3.5, 1.0, 64), note(6.0, 1.0, 65)];
+        assert_eq!(slice(&n, 1.0, 4.0), [note(0.0, 1.0, 60), note(1.5, 0.5, 62), note(2.5, 0.5, 64)]);
+        assert_eq!(clear(&n, 1.0, 4.0), [note(0.0, 1.0, 60), note(4.0, 0.5, 64), note(6.0, 1.0, 65)]);
     }
 
     #[test]

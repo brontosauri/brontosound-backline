@@ -157,6 +157,10 @@ pub(crate) struct View {
     pub(crate) file: Option<PathBuf>,
     /// The folder selected in the browser (by its key), instead of a file.
     pub(crate) folder: Option<String>,
+    /// The file of the block selected on the timeline, which Files selected too.
+    pub(crate) linked: Option<PathBuf>,
+    /// The clip whose places Files lists in full.
+    pub(crate) uses_open: Option<PathBuf>,
     pub(crate) rows: Vec<browser::Row>,
     /// Map mode: `Some(None)` waits for a surface element, `Some(Some(element))` for the
     /// control or setting to put on it.
@@ -270,6 +274,8 @@ impl Default for View {
             preview_on: true,
             file: None,
             folder: None,
+            linked: None,
+            uses_open: None,
             rows: Vec::new(),
             map: None,
             meters: meters::Meters::default(),
@@ -318,7 +324,7 @@ impl Shell {
             touch: self.services.touch || ctx.input(|i| i.has_touch_screen()),
             round: window::radius(&ctx, self.services.frameless),
         };
-        theme::apply(&ctx, app.settings.light && app.ui.page != Page::Stage);
+        theme::apply(&ctx, app.settings.light);
         widgets::set_touch(&ctx, self.view.fit.touch);
         shortcuts(ui, &mut app, &mut self.view);
         browser::preview(ui.ctx(), &mut app, &mut self.view);
@@ -587,7 +593,7 @@ pub(crate) fn playing(app: &App) -> bool {
 /// Pauses, or plays from where Play from says (the Live page goes on from the playhead).
 pub(crate) fn toggle_play(app: &mut App, v: &View) {
     if playing(app) {
-        app.engine.stop();
+        stop(app, v);
         return;
     }
     if app.ui.page != Page::Stage {
@@ -599,6 +605,14 @@ pub(crate) fn toggle_play(app: &mut App, v: &View) {
         app.engine.seek(from);
     }
     app.engine.play();
+}
+
+/// Stops; playing from the last start, the playhead goes back there.
+pub(crate) fn stop(app: &mut App, v: &View) {
+    app.engine.stop();
+    if app.ui.page != Page::Stage && v.play_from == songs::PlayFrom::LastStart {
+        app.engine.seek(v.start);
+    }
 }
 
 /// What keeps a song from playing as written, if anything.
@@ -648,10 +662,7 @@ fn top_bar(ui: &mut Ui, app: &mut App, round: u8, frameless: bool) {
                 if status_link(ui, problems).clicked() {
                     app.set_page(Page::Home);
                 }
-                if mode_switch(ui, app.settings.light).clicked() {
-                    app.settings.light = !app.settings.light;
-                    app.save_settings();
-                }
+                light_switch(ui, app, true);
                 if app.is_dirty() {
                     ui.label(theme::t("Saving…", 12.5, 400.0).color(theme::on_header_muted()));
                 }
@@ -660,19 +671,30 @@ fn top_bar(ui: &mut Ui, app: &mut App, round: u8, frameless: bool) {
     });
 }
 
-/// The moon in light mode, the sun in dark mode: switches between them.
-fn mode_switch(ui: &mut Ui, light: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
+/// The moon in light mode, the sun in dark mode: switches between them. `header`: it sits on the
+/// top bar, charcoal in both modes.
+pub(crate) fn light_switch(ui: &mut Ui, app: &mut App, header: bool) {
+    let light = app.settings.light;
+    let size = if header { 36.0 } else { 40.0 };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let p = ui.painter();
+    let (hover, rest, lit) = if header {
+        (theme::header_hover(), theme::on_header_muted(), theme::on_header())
+    } else {
+        (theme::nav_hover(), theme::text2(), theme::text1())
+    };
     if resp.hovered() {
-        p.circle_filled(rect.center(), 18.0, theme::header_hover());
+        p.circle_filled(rect.center(), size / 2.0, hover);
     }
     let icon = if light { Icon::Moon } else { Icon::Sun };
-    let color = if resp.hovered() { theme::on_header() } else { theme::on_header_muted() };
+    let color = if resp.hovered() { lit } else { rest };
     icons::paint(p, Rect::from_center_size(rect.center(), Vec2::splat(18.0)), icon, color);
     let label = if light { "Dark mode" } else { "Light mode" };
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    if resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+        app.settings.light = !light;
+        app.save_settings();
+    }
 }
 
 /// "2 to fix" with a red light, or "Ready" with a green one.

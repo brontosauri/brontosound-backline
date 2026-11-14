@@ -14,9 +14,12 @@ use egui::{
     Align2, Color32, CursorIcon, Event, Painter, PointerButton, Pos2, Rect, Sense, Shape, Stroke, StrokeKind,
     TouchPhase, Ui, Vec2, pos2, vec2,
 };
+use std::collections::HashMap;
 
 pub(crate) const MIN_ZOOM: f32 = 3.0;
 pub(crate) const MAX_ZOOM: f32 = 160.0;
+/// Pixels per beat of a timeline seen for the first time.
+const ZOOM: f32 = 12.0;
 /// The ruler: bar numbers, then the tempo row.
 const RULER: f32 = 40.0;
 const NUMBERS: f32 = 22.0;
@@ -28,6 +31,18 @@ const HOLD: f64 = 0.5;
 const EDGE: f32 = 8.0;
 /// Room for the Overlaps badge.
 const BADGE: f32 = 86.0;
+
+/// What the view scrolls to show next frame.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum Reveal {
+    /// The blocks selected.
+    Selection,
+    /// A beat: where the playhead went.
+    Beat(f64),
+}
+
+/// A timeline: a song and one of its scenes (`None`: the main one).
+type Which = (String, Option<String>);
 
 /// Where the keys go: the last pane clicked.
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -76,12 +91,18 @@ pub(crate) struct Tl {
     last: Option<Pos2>,
     /// Where the open menu would add a block.
     pub(crate) spot: Option<Spot>,
+    pub(crate) reveal: Option<Reveal>,
+    /// ← → move the playhead: the ruler was pressed last, not a block or a lane.
+    pub(crate) arrows_playhead: bool,
+    /// The timeline zoom and scroll are of, and those of the others: each keeps its own.
+    shown: Option<Which>,
+    views: HashMap<Which, (f32, f32, f32)>,
 }
 
 impl Default for Tl {
     fn default() -> Self {
         Self {
-            zoom: 12.0,
+            zoom: ZOOM,
             snap: 1.0,
             snap_on: true,
             triplet: false,
@@ -103,13 +124,34 @@ impl Default for Tl {
             stopped: None,
             last: None,
             spot: None,
+            reveal: None,
+            arrows_playhead: false,
+            shown: None,
+            views: HashMap::new(),
         }
     }
 }
 
-/// Back to the start of the timeline.
-pub(crate) fn home(tl: &mut Tl) {
-    (tl.x, tl.y) = (0.0, 0.0);
+/// Zoom and scroll go to those `which` was left with: each timeline keeps its own.
+fn look_at(tl: &mut Tl, which: Which) {
+    if tl.shown.as_ref() == Some(&which) {
+        return;
+    }
+    if let Some(old) = tl.shown.take() {
+        tl.views.insert(old, (tl.zoom, tl.x, tl.y));
+    }
+    (tl.zoom, tl.x, tl.y) = tl.views.get(&which).copied().unwrap_or((ZOOM, 0.0, 0.0));
+    tl.back = None;
+    tl.gesture = None;
+    tl.shown = Some(which);
+}
+
+/// The grid line `dir` steps from `beat`: the next one after it, or the one before.
+pub(crate) fn step(tl: &Tl, tempo: &TempoMap, beat: f64, dir: f64) -> f64 {
+    let g = grid(tl, tempo, beat);
+    let g = if g > 0.0 { g } else { 0.25 };
+    let n = if dir > 0.0 { (beat / g + 1e-6).floor() + 1.0 } else { (beat / g - 1e-6).ceil() - 1.0 };
+    (n * g).max(0.0)
 }
 
 /// The grid at `beat` in beats; 0: off.
@@ -572,7 +614,11 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services
     let id = ui.scope_id().with("timeline");
     let resp = ui.interact(rect, id, Sense::click_and_drag());
     v.tl.width = width;
+    look_at(&mut v.tl, (name.to_string(), scene.clone()));
     let mut g = Geo { rect, px: v.tl.zoom, lane: lane_height(touch), x: v.tl.x, y: v.tl.y };
+    if let Some(r) = v.tl.reveal.take() {
+        reveal(&mut v.tl, &g, r, &tl, &song, &app.ui.blocks);
+    }
 
     wheel_and_pinch(ui, v, &resp, &mut g, &tl);
 
@@ -583,7 +629,7 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services
     let pos = pos.or(v.tl.last.filter(|_| v.tl.gesture.is_some()));
     v.tl.last = pos;
     let ctrl = mods.command;
-    let copy_mod = if cfg!(target_os = "macos") { mods.alt } else { mods.ctrl };
+    let copy_mod = mods.shift || if cfg!(target_os = "macos") { mods.alt } else { mods.ctrl };
     let free_mod = if cfg!(target_os = "macos") { mods.mac_cmd } else { mods.alt };
     let p = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
 
@@ -727,10 +773,13 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services
         v.tl.pane = Pane::Timeline;
         let hit = hit_at(at, &g, &tl.blocks, &rects, &selected, &uses, app.ui.range, touch, &p);
         let was_selected = matches!(hit, Hit::Block(i, _) if selected.contains(&i));
+        v.tl.arrows_playhead = matches!(hit, Hit::Ruler(_) | Hit::Knob(_));
+        // Shift picks on release: a Shift drag copies what it holds.
         if let Hit::Block(i, _) = hit
             && !touch
+            && !mods.shift
         {
-            press_block(app, v, i, ctrl, mods.shift, &tl, &song);
+            press_block(app, v, i, ctrl, false, &tl, &song);
         }
         v.tl.gesture = Some(Gesture::Press { hit, origin: at, at: time, held: false, was_selected });
     }
@@ -960,29 +1009,27 @@ pub(crate) fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services
     follow(app, v, &g);
 }
 
-/// Scrolling by wheel, trackpad and pinch; Ctrl+wheel and pinch zoom around the pointer.
+/// Scrolling by wheel, trackpad and two fingers; Ctrl+wheel and pinches zoom around the pointer.
 fn wheel_and_pinch(ui: &Ui, v: &mut View, resp: &egui::Response, g: &mut Geo, t: &Timeline) {
     let rows = shown_rows(t) as f32;
     let room = (RULER + rows * g.lane - g.rect.height()).max(0.0);
-    let touches = ui.ctx().multi_touch();
-    let zoom = touches.as_ref().map_or_else(|| ui.input(|i| i.zoom_delta()), |m| m.zoom_delta);
-    if resp.contains_pointer() || touches.is_some() {
-        if (zoom - 1.0).abs() > 1e-3 {
-            let at = ui.input(|i| i.pointer.hover_pos()).unwrap_or(g.rect.center());
-            let beat = g.beat(at.x);
-            let px = (g.px * zoom).clamp(MIN_ZOOM, MAX_ZOOM);
+    let fingers = ui.ctx().multi_touch().is_some_and(|m| g.rect.contains(m.start_pos));
+    if let Some(p) = widgets::pinch(ui, g.rect, resp.contains_pointer()) {
+        if (p.zoom - 1.0).abs() > 1e-3 {
+            let beat = g.beat(p.at.x);
+            let px = (g.px * p.zoom).clamp(MIN_ZOOM, MAX_ZOOM);
             v.tl.zoom = px;
-            v.tl.x = (PAD + beat as f32 * px - (at.x - g.rect.left())).max(0.0);
-            if touches.is_some() {
+            v.tl.x = (PAD + beat as f32 * px - (p.at.x - g.rect.left())).max(0.0);
+            if fingers {
                 v.tl.gesture = None;
             }
         }
-        if let Some(m) = &touches {
-            v.tl.x -= m.translation_delta.x;
-            v.tl.y -= m.translation_delta.y;
-        }
+        v.tl.x -= p.pan.x;
+        v.tl.y -= p.pan.y;
+    }
+    if resp.contains_pointer() && !fingers {
         let d = ui.input(|i| i.smooth_scroll_delta);
-        if touches.is_none() && d != Vec2::ZERO {
+        if d != Vec2::ZERO {
             if d.x.abs() > d.y.abs() || room <= 0.0 {
                 v.tl.x -= if d.x.abs() > d.y.abs() { d.x } else { d.y };
             } else {
@@ -993,6 +1040,44 @@ fn wheel_and_pinch(ui: &Ui, v: &mut View, resp: &egui::Response, g: &mut Geo, t:
     v.tl.x = v.tl.x.max(0.0);
     v.tl.y = v.tl.y.clamp(0.0, room);
     (g.px, g.x, g.y) = (v.tl.zoom, v.tl.x, v.tl.y);
+}
+
+/// Scrolls the least that shows `r`: the selection's first block to last, or a beat.
+fn reveal(tl: &mut Tl, g: &Geo, r: Reveal, t: &Timeline, song: &Song, selected: &[usize]) {
+    let picked = || selected.iter().filter_map(|i| t.blocks.get(*i));
+    let (a, z, rows) = match r {
+        Reveal::Beat(b) => (b, b, None),
+        Reveal::Selection => {
+            let Some(a) = picked().map(|b| b.at).reduce(f64::min) else { return };
+            let z = picked().map(|b| b.at + song.block_len(b)).fold(a, f64::max);
+            let top = picked().map(|b| b.row).min().unwrap_or(0);
+            let bottom = picked().map(|b| b.row).max().unwrap_or(0);
+            (a, z, Some((top, bottom)))
+        }
+    };
+    let (w, margin) = (g.rect.width(), 40.0);
+    let left = PAD + a as f32 * g.px - tl.x;
+    let right = PAD + z as f32 * g.px - tl.x;
+    let dx = if left < margin {
+        left - margin
+    } else if right > w - margin {
+        (right - (w - margin)).min(left - margin)
+    } else {
+        0.0
+    };
+    tl.x = (tl.x + dx).max(0.0);
+    if let Some((top, bottom)) = rows {
+        let h = g.rect.height() - RULER;
+        let (y0, y1) = (top as f32 * g.lane - tl.y, (bottom + 1) as f32 * g.lane - tl.y);
+        let dy = if y0 < 0.0 {
+            y0
+        } else if y1 > h {
+            (y1 - h).min(y0)
+        } else {
+            0.0
+        };
+        tl.y = (tl.y + dy).max(0.0);
+    }
 }
 
 /// While playing, the view turns the page when the playhead leaves it.
@@ -1032,7 +1117,7 @@ fn begin(
             if touch && !selected && !geo_from {
                 return Some(Gesture::Scroll { last: origin });
             }
-            if touch && !app.ui.blocks.contains(&i) {
+            if !app.ui.blocks.contains(&i) {
                 app.ui.blocks = vec![i];
                 app.ui.range = None;
             }
@@ -1120,7 +1205,9 @@ fn finish(
                 }
             }
             Hit::Block(i, _) => {
-                if !ctrl && !shift {
+                if shift {
+                    press_block(app, v, i, false, true, tl, song);
+                } else if !ctrl {
                     app.ui.blocks = vec![i];
                 }
             }
@@ -1167,7 +1254,7 @@ fn finish(
         }
         _ => {}
     }
-    let _ = (song, enter);
+    let _ = enter;
 }
 
 /// Selects a block of any timeline, opening its scene if needed.

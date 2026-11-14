@@ -12,23 +12,11 @@ use egui::{
     StrokeKind, Ui, Vec2, pos2, vec2,
 };
 
-const LINE: Color32 = Color32::from_rgb(0x20, 0x24, 0x2E);
-const SIDE: Color32 = Color32::from_rgb(0x14, 0x18, 0x21);
-const FOOT: Color32 = Color32::from_rgb(0x11, 0x15, 0x1D);
-const BOX: Color32 = Color32::from_rgb(0x17, 0x1B, 0x24);
-const BOX_EDGE: Color32 = Color32::from_rgb(0x23, 0x27, 0x33);
-const BUTTON: Color32 = Color32::from_rgb(0x23, 0x27, 0x33);
-const BUTTON_HOVER: Color32 = Color32::from_rgb(0x31, 0x37, 0x47);
-const BEAT_OFF: Color32 = Color32::from_rgb(0x28, 0x2C, 0x37);
-const PAST: Color32 = Color32::from_rgb(0x17, 0x1C, 0x25);
-const PLAYED: Color32 = Color32::from_rgb(0x79, 0x82, 0x92);
-const UPCOMING: Color32 = Color32::from_rgb(0x22, 0x2B, 0x42);
-
 pub fn show(ui: &mut Ui, app: &mut App, v: &View, frameless: bool) {
     let songs = app.setlist_songs();
     let current = app.ui.song.clone().unwrap_or_default();
     let index = songs.iter().position(|s| *s == current);
-    ui.style_mut().visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, LINE);
+    ui.style_mut().visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, theme::stage_line());
     egui::Panel::top("stage_top")
         .exact_size(64.0)
         .resizable(false)
@@ -42,16 +30,18 @@ pub fn show(ui: &mut Ui, app: &mut App, v: &View, frameless: bool) {
     egui::Panel::bottom("stage_bottom")
         .exact_size(116.0)
         .resizable(false)
-        .frame(Frame::new().fill(FOOT).inner_margin(Margin::symmetric(44, 0)).corner_radius(CornerRadius {
-            sw: v.fit.round,
-            se: v.fit.round,
-            ..Default::default()
-        }))
+        .frame(
+            Frame::new().fill(theme::stage_foot()).inner_margin(Margin::symmetric(44, 0)).corner_radius(CornerRadius {
+                sw: v.fit.round,
+                se: v.fit.round,
+                ..Default::default()
+            }),
+        )
         .show(ui, |ui| footer(ui, app, v, &songs, index));
     egui::Panel::right("stage_setlist")
         .exact_size(360.0)
         .resizable(false)
-        .frame(Frame::new().fill(SIDE).inner_margin(Margin::symmetric(16, 24)))
+        .frame(Frame::new().fill(theme::stage_side()).inner_margin(Margin::symmetric(16, 24)))
         .show(ui, |ui| setlist(ui, app, &songs, index));
     egui::CentralPanel::default()
         .frame(Frame::new().fill(theme::field()).inner_margin(Margin { left: 44, right: 44, top: 36, bottom: 28 }))
@@ -74,7 +64,7 @@ fn big(ui: &mut Ui, icon: Icon, icon_color: Color32, text: &str, height: f32, af
     let on = ui.is_enabled();
     let dim = |c: Color32| if on { c } else { c.gamma_multiply(0.45) };
     let p = ui.painter();
-    let fill = if resp.hovered() && on { BUTTON_HOVER } else { BUTTON };
+    let fill = if resp.hovered() && on { theme::stage_button_hover() } else { theme::stage_button() };
     p.rect_filled(rect, if height > 50.0 { 14.0 } else { 10.0 }, dim(fill));
     let y = rect.center().y;
     let (icon_x, text_x) = if after {
@@ -98,8 +88,8 @@ fn header(ui: &mut Ui, app: &mut App, v: &View, songs: &[String], index: Option<
     let y = rect.center().y;
     let g = theme::galley(&p, "Live", 14.0, 700.0, 99.0);
     let pill = Rect::from_min_size(pos2(rect.left(), y - 15.0), vec2(g.size().x + 41.0, 30.0));
-    p.rect_filled(pill, 15.0, Color32::from_rgb(0x4A, 0x1F, 0x25));
-    p.circle_filled(pos2(pill.left() + 16.5, y), 4.5, Color32::from_rgb(0xFF, 0x5D, 0x5D));
+    p.rect_filled(pill, 15.0, theme::live_fill());
+    p.circle_filled(pos2(pill.left() + 16.5, y), 4.5, theme::live_light());
     p.galley(pos2(pill.left() + 29.0, y - g.size().y / 2.0), g, theme::problem_light());
     let name = app.ui.setlist.clone().unwrap_or_default();
     let r = theme::text_max(
@@ -136,6 +126,7 @@ fn header(ui: &mut Ui, app: &mut App, v: &View, songs: &[String], index: Option<
             if widgets::button(ui, widgets::Look::Ghost, None, "End show", 40.0).on_hover_text("Esc").clicked() {
                 app.set_page(Page::Home);
             }
+            crate::light_switch(ui, app, false);
             if big(ui, Icon::Panic, theme::problem(), "Silence all notes", 40.0, false).clicked() {
                 app.engine.panic();
             }
@@ -178,7 +169,7 @@ fn readouts(ui: &mut Ui, app: &App, song: &str) {
     for i in 0..n {
         let r = Rect::from_min_size(pos2(rect.left() + i as f32 * 30.0, base - 27.0), Vec2::splat(22.0));
         let on = if i == 0 { theme::accent() } else { theme::text2() };
-        p.rect_filled(r, 6.0, if lit == Some(i) { on } else { BEAT_OFF });
+        p.rect_filled(r, 6.0, if lit == Some(i) { on } else { theme::stage_beat_off() });
     }
     let big = |text: String| (text, 44.0, 700.0, theme::text1());
     let small = |text: &str, size: f32| (text.to_string(), size, 400.0, theme::text3());
@@ -302,11 +293,11 @@ fn song_map(ui: &mut Ui, app: &mut App, name: &str) {
         let (fill, edge, fg, sub) = if Some(i) == current {
             (theme::scene().fill, theme::scene().color, theme::text1(), theme::text2())
         } else if at + l <= beat {
-            (PAST, PAST, PLAYED, theme::faint())
+            (theme::stage_past(), theme::stage_past(), theme::stage_played(), theme::faint())
         } else {
-            (UPCOMING, UPCOMING, theme::text2(), theme::text3())
+            (theme::stage_upcoming(), theme::stage_upcoming(), theme::text2(), theme::text3())
         };
-        let fill = if hot { fill.lerp_to_gamma(Color32::WHITE, 0.07) } else { fill };
+        let fill = if hot { fill.lerp_to_gamma(theme::text1(), 0.07) } else { fill };
         let edge = if jump.is_some_and(|j| (j.0 - at).abs() < 1e-6) { theme::accent() } else { edge };
         let p = ui.painter();
         p.rect(r, 10.0, fill, Stroke::new(2.0, edge), StrokeKind::Inside);
@@ -455,7 +446,7 @@ fn keyboards(ui: &mut Ui, app: &App, name: &str) {
         let p = ui.painter();
         for (i, (bus, patch, later)) in row.iter().enumerate() {
             let r = Rect::from_min_size(pos2(rect.left() + i as f32 * (w + 16.0), rect.top()), vec2(w, 132.0));
-            p.rect(r, 16.0, BOX, Stroke::new(1.0, BOX_EDGE), StrokeKind::Inside);
+            p.rect(r, 16.0, theme::stage_box(), Stroke::new(1.0, theme::stage_box_edge()), StrokeKind::Inside);
             let left = r.left() + 22.0;
             icons::paint(
                 p,
@@ -520,7 +511,7 @@ fn setlist(ui: &mut Ui, app: &mut App, songs: &[String], index: Option<usize>) {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 60.0), Sense::click());
             let p = ui.painter();
             if now {
-                p.rect_filled(r, 12.0, Color32::from_rgb(0x23, 0x27, 0x37));
+                p.rect_filled(r, 12.0, theme::stage_now());
             } else if resp.hovered() {
                 p.rect_filled(r, 12.0, theme::nav_hover());
             }
@@ -528,7 +519,7 @@ fn setlist(ui: &mut Ui, app: &mut App, songs: &[String], index: Option<usize>) {
             let num = if now {
                 theme::accent()
             } else if done {
-                PLAYED
+                theme::stage_played()
             } else {
                 theme::text3()
             };
@@ -541,11 +532,11 @@ fn setlist(ui: &mut Ui, app: &mut App, songs: &[String], index: Option<usize>) {
                 &len,
                 15.0,
                 400.0,
-                if done { PLAYED } else { theme::text2() },
+                if done { theme::stage_played() } else { theme::text2() },
             );
             let mut right = len_rect.left() - 12.0;
             let mark = if done {
-                Some((Icon::Check, PLAYED))
+                Some((Icon::Check, theme::stage_played()))
             } else {
                 crate::song_problem(app, s).map(|_| (Icon::Alert, theme::problem()))
             };
@@ -562,7 +553,7 @@ fn setlist(ui: &mut Ui, app: &mut App, songs: &[String], index: Option<usize>) {
                 s,
                 20.0,
                 weight,
-                if done { PLAYED } else { theme::text1() },
+                if done { theme::stage_played() } else { theme::text1() },
                 right - x,
             );
             let what = if now { format!("Restart {s}") } else { format!("Cue {s}") };

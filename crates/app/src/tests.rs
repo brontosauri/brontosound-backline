@@ -192,6 +192,12 @@ fn songs_come_in_with_what_they_need() {
     song.main.blocks.push(backline_model::Block::new(3, 0.0, 4.0, BlockKind::Audio(clip)));
     let mid = backline_model::MidiBlock { file: "clips/chords.mid".into(), ..Default::default() };
     song.main.blocks.push(backline_model::Block::new(4, 0.0, 4.0, BlockKind::Midi(mid)));
+    // A clip of the song's own folder goes into the copy's folder.
+    std::fs::create_dir_all(source.join("songs/Ballad")).unwrap();
+    std::fs::copy(source.join("clips/beat.mid"), source.join("songs/Ballad/take.mid")).unwrap();
+    let own = backline_model::MidiBlock { file: "songs/Ballad/take.mid".into(), ..Default::default() };
+    let song = other.project.songs.get_mut("Ballad").unwrap();
+    song.main.blocks.push(backline_model::Block::new(5, 0.0, 4.0, BlockKind::Midi(own)));
     other.save();
     std::fs::write(source.join("clips/chords.mid"), b"not the same").unwrap();
 
@@ -199,8 +205,9 @@ fn songs_come_in_with_what_they_need() {
     let done = app.import_song(&source, "Ballad").unwrap();
     assert_eq!(done.song, "Ballad 2", "ours keeps its name");
     assert_eq!(done.patches, ["Bass", "Lead 2"]);
-    assert_eq!(done.clips, 1, "the same file is shared");
+    assert_eq!(done.clips, 2, "the same file is shared");
     assert!(dir.join("clips/chords 2.mid").exists());
+    assert!(dir.join("songs/Ballad 2/take.mid").exists());
     let blocks = &app.project.songs.get("Ballad 2").unwrap().main.blocks;
     assert!(blocks.iter().any(|b| matches!(&b.kind, BlockKind::Preset(p) if p.name == "Lead 2")));
     assert!(blocks.iter().any(|b| matches!(&b.kind, BlockKind::Midi(m) if m.file == "clips/chords 2.mid")));
@@ -210,4 +217,51 @@ fn songs_come_in_with_what_they_need() {
     assert!(again.patches.is_empty());
     std::fs::remove_dir_all(dir).unwrap();
     std::fs::remove_dir_all(source).unwrap();
+}
+
+/// The clip files of song `name` blocks play.
+fn files_of(app: &App, name: &str) -> Vec<String> {
+    app.project.songs.get(name).map(|s| song_clips(s).collect()).unwrap_or_default()
+}
+
+#[test]
+fn a_songs_folder_holds_its_own_clips_and_they_go_where_it_goes() {
+    let (mut app, dir) = demo_app("song-clips");
+    let rel = app.new_midi_clip("Opening");
+    assert_eq!(rel, "songs/Opening/MIDI clip.mid");
+    assert!(dir.join(&rel).exists());
+    let midi = backline_model::MidiBlock { file: rel.clone(), ..Default::default() };
+    app.project.songs.get_mut("Opening").unwrap().main.blocks.push(Block::new(3, 0.0, 4.0, BlockKind::Midi(midi)));
+    app.commit("Add clip");
+    assert_eq!(app.own_clips("Opening"), std::slice::from_ref(&rel));
+
+    // Another song may not play it; a copy of its own it may.
+    let mut blocks = app.project.songs.get("Opening").unwrap().main.blocks.clone();
+    assert_eq!(app.foreign_clips("Night Drive", &blocks), std::slice::from_ref(&rel));
+    app.adopt_clips("Night Drive", &mut blocks).unwrap();
+    assert!(app.foreign_clips("Night Drive", &blocks).is_empty());
+    assert!(dir.join("songs/Night Drive/MIDI clip.mid").exists());
+    assert!(app.foreign_clips("Night Drive", &[blocks[2].clone()]).is_empty(), "clips/ is for every song");
+
+    // Renamed, the song takes its clips along; undo brings them back.
+    app.rename_song("Opening", "Intro").unwrap();
+    assert!(dir.join("songs/Intro/MIDI clip.mid").exists());
+    assert!(!dir.join(&rel).exists());
+    assert!(files_of(&app, "Intro").contains(&"songs/Intro/MIDI clip.mid".to_string()));
+    app.undo();
+    assert!(dir.join(&rel).exists());
+    assert!(files_of(&app, "Opening").contains(&rel));
+    app.redo();
+    assert!(dir.join("songs/Intro/MIDI clip.mid").exists());
+
+    // A copy of the song plays copies.
+    let copy = app.duplicate_song("Intro").unwrap();
+    assert!(files_of(&app, &copy).contains(&format!("songs/{copy}/MIDI clip.mid")));
+    assert!(dir.join(format!("songs/{copy}/MIDI clip.mid")).exists());
+
+    // Moved to Clips, every song may play it.
+    let shared = app.share_clip("songs/Intro/MIDI clip.mid").unwrap();
+    assert_eq!(shared, "clips/MIDI clip.mid");
+    assert!(files_of(&app, "Intro").contains(&shared));
+    std::fs::remove_dir_all(dir).unwrap();
 }

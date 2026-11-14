@@ -4,7 +4,7 @@
 use crate::actions::{self, Cmd};
 use crate::icons::{self, Icon};
 use crate::menus::{self, Menu, Row, item};
-use crate::timeline::{self, Pane};
+use crate::timeline;
 use crate::widgets::{self, Look};
 use crate::{Drag, Services, View, blocks, browser, playing, theme};
 use backline_app::App;
@@ -68,10 +68,11 @@ pub fn show(ui: &mut Ui, app: &mut App, v: &mut View, services: &Services) {
     let lanes = rows_shown(app, v);
     let wanted = 52.0 + 40.0 + lanes + 2.0;
     let least = 52.0 + 40.0 + if v.fit.touch { 84.0 } else { 72.0 } + 2.0;
-    let editor = if v.fit.touch { 218.0 } else { 130.0 };
+    let editor = blocks::least(v.fit.touch);
     let height =
         if v.tl.editor_hidden { room } else { v.tl.height.unwrap_or(wanted).clamp(least, (room - editor).max(least)) };
     timeline_panel(ui, app, v, services, &song, height);
+    browser::follow(ui.ctx(), app, v);
     if !v.tl.editor_hidden {
         split(ui, v, height);
         blocks::editor(ui, app, v, services, &song);
@@ -161,8 +162,13 @@ fn transport(ui: &mut Ui, app: &mut App, v: &mut View) {
         crate::toggle_play(app, v);
     }
     if widgets::icon_button_sized(ui, Icon::Stop, "Stop", size, theme::text2()).clicked() {
-        app.engine.stop();
-        app.engine.seek(0.0);
+        // Stopped already, or playing from elsewhere: to the start.
+        if playing(app) && v.play_from == PlayFrom::LastStart {
+            crate::stop(app, v);
+        } else {
+            app.engine.stop();
+            app.engine.seek(0.0);
+        }
     }
     let color = if app.ui.looping { theme::accent() } else { theme::text2() };
     if widgets::icon_button_sized(ui, Icon::Loop, "Loop", size, color).clicked() {
@@ -497,6 +503,7 @@ fn rename_tab(ui: &mut Ui, app: &mut App, v: &mut View, old: &str) {
     );
     if !started {
         r.request_focus();
+        widgets::select_all(ui.ctx(), r.id, &buf);
     }
     let done = started && !r.has_focus();
     if !done {
@@ -563,15 +570,10 @@ pub(crate) fn drop_block(app: &mut App, v: &mut View, mut block: Block) {
     }
     let map = tempo_map(app);
     actions::detect_tempo(app, &mut block, &map);
-    let (at, row) = (block.at, block.row);
-    let b = Block { at: 0.0, row: 0, ..block };
-    if let Some(added) = actions::edit(app, v, "Add block", "added", |s, sc| s.paste(sc, &[b], at, Some(row))) {
-        app.ui.blocks = added;
-        v.tl.pane = Pane::Timeline;
-    }
+    actions::put(app, v, actions::Placing::one(block, "Add block"));
 }
 
-/// A clip path inside the project; files from elsewhere are copied into `clips/`.
+/// A clip path inside the project; files from elsewhere are copied into the open song's folder.
 pub(crate) fn import_clip(app: &App, path: &str) -> Result<String, String> {
     let p = std::path::Path::new(path);
     if !p.is_absolute() {
@@ -581,11 +583,12 @@ pub(crate) fn import_clip(app: &App, path: &str) -> Result<String, String> {
         return Ok(rel.to_string_lossy().replace('\\', "/"));
     }
     let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).ok_or("not a file")?;
-    let dir = app.project.root.join("clips");
+    let folder = app.ui.open.as_deref().map_or_else(|| "clips".to_string(), backline_model::song_dir);
+    let dir = app.project.root.join(&folder);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let target = unique_name(&name, |n| dir.join(n).exists());
     std::fs::copy(p, dir.join(&target)).map_err(|e| e.to_string())?;
-    Ok(format!("clips/{target}"))
+    Ok(format!("{folder}/{target}"))
 }
 
 #[cfg(test)]
